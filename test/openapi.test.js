@@ -16,6 +16,7 @@ describe('OpenAPI document', () => {
     eventService: {},
     bookingService: {},
     staffService: {},
+    waitlistService: {},
   });
   router.get('/health', () => {});
 
@@ -48,6 +49,11 @@ describe('OpenAPI document', () => {
       'GET /api/bookings/{reference}',
       'POST /api/bookings/{reference}/pay',
       'POST /api/bookings/{reference}/cancel',
+      'GET /api/bookings/{reference}/refund-preview',
+      'POST /api/waitlist',
+      'GET /api/waitlist/offers',
+      'GET /api/waitlist/offers/{id}',
+      'POST /api/waitlist/offers/{id}/accept',
     ];
     assert.deepEqual(operations.map(({ method, path }) => `${method} ${path}`).sort(), expected.sort());
   });
@@ -97,6 +103,11 @@ describe('OpenAPI document', () => {
       ['/api/bookings/{reference}', 'get'],
       ['/api/bookings/{reference}/pay', 'post'],
       ['/api/bookings/{reference}/cancel', 'post'],
+      ['/api/bookings/{reference}/refund-preview', 'get'],
+      ['/api/waitlist', 'post'],
+      ['/api/waitlist/offers', 'get'],
+      ['/api/waitlist/offers/{id}', 'get'],
+      ['/api/waitlist/offers/{id}/accept', 'post'],
     ];
     for (const [path, method] of attendeeOperations) {
       const operation = openApiDocument.paths[path][method];

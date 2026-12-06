@@ -1,4 +1,4 @@
-# API examples (Build 7)
+# API examples (Build 8)
 
 Every call the API supports, with `curl`, in the order you would use them:
 create, publish, book, pay. Start the server first:
@@ -45,7 +45,8 @@ Every error has the same shape:
 | `PAYMENT_DECLINED` | 402 | The mock card was declined. The booking stays pending |
 | `FORBIDDEN` | 403 | Wrong role, not your event, or not your booking |
 | `NOT_FOUND` | 404 | No such event, tier, booking or route |
-| `SOLD_OUT`, `INVALID_STATE`, `INVALID_TRANSITION` | 409 | The request clashes with the current state |
+| `SOLD_OUT`, `NOT_SOLD_OUT`, `ALREADY_ON_WAITLIST`, `BOOKING_EXPIRED`, `OFFER_EXPIRED`, `EVENT_STARTED`, `INVALID_STATE`, `INVALID_TRANSITION` | 409 | The request clashes with the current state |
+| `REFUND_PENDING` | 503 | The refund provider did not confirm yet; retry cancellation to resume the same idempotent refund |
 
 ## 1. Create an event (organizer)
 
@@ -158,16 +159,77 @@ curl -s -X POST http://localhost:3000/api/bookings/$REF/pay \
 
 Paying again gets `409 INVALID_TRANSITION`, and the card is not charged a second time.
 
-## 9. Cancel an unpaid booking (the attendee who made it)
+## 9. Preview and cancel a paid booking (the attendee who made it)
 
-Make a second booking (step 6) and cancel it. Its seats go back to the tier.
+For a paid booking, preview the policy result before confirming:
+
+```bash
+curl -s http://localhost:3000/api/bookings/$REF/refund-preview \
+  -H "Authorization: Bearer $ATTENDEE_TOKEN"
+```
+
+`200` includes `refundAmountCents`, `percentage` and `policyTier`. The policy
+returns 100% at least seven days before the event, 50% from two days to under
+seven days, and 0% under two days. An event that has started returns
+`409 EVENT_STARTED`.
+
+Confirm cancellation:
 
 ```bash
 curl -s -X POST http://localhost:3000/api/bookings/$REF/cancel -H "Authorization: Bearer $ATTENDEE_TOKEN"
 ```
 
-`200` with `"status":"cancelled"`. A paid booking gets `409 INVALID_STATE`:
-cancelling paid bookings means refunds, which arrive in Build 8.
+`200` returns the booking with `refundAmountCents`, `refundStatus`,
+`refundReference` (when the gateway refunded money), and `refundedAt`. A
+positive refund results in `"status":"refunded"`; a zero refund results in
+`"status":"cancelled"`. The booking's seats are released once in either case.
+Pending bookings can also be cancelled and return `"status":"cancelled"`.
+Repeating a completed cancellation returns `409 INVALID_TRANSITION`.
+
+## 10. Join a sold-out tier waitlist
+
+```bash
+curl -s -X POST http://localhost:3000/api/waitlist \
+  -H 'content-type: application/json' -H "Authorization: Bearer $ATTENDEE_TOKEN" \
+  -d "{\"tierId\":\"$TIER_ID\",\"quantity\":1}"
+```
+
+`201` returns the entry id, queue position and status. An available tier
+returns `409 NOT_SOLD_OUT`; a repeated active entry returns
+`409 ALREADY_ON_WAITLIST`.
+
+## 11. Retrieve and accept waitlist offers
+
+Poll for active offers belonging to the authenticated attendee:
+
+```bash
+curl -s http://localhost:3000/api/waitlist/offers \
+  -H "Authorization: Bearer $ATTENDEE_TOKEN"
+```
+
+The response is `{"offers":[...]}`; each offer includes `id`, `tierId`,
+`quantity`, `status` and `expiresAt`. Retrieve one offer with
+`GET /api/waitlist/offers/<id>`. Accept it before `expiresAt`:
+
+```bash
+curl -s -X POST http://localhost:3000/api/waitlist/offers/OFFER_ID/accept \
+  -H "Authorization: Bearer $ATTENDEE_TOKEN"
+```
+
+`201` returns a pending booking. The offer's held seats are converted to that
+booking without releasing and re-reserving the inventory. An expired offer
+returns `409 OFFER_EXPIRED`; an offer belonging to another attendee returns
+`403 FORBIDDEN`.
+
+## Maintenance settings
+
+The server runs the maintenance job on an unreferenced interval and stops it
+when the server closes. Override these millisecond values with environment
+variables when needed:
+
+- `BOOKING_HOLD_DURATION_MS` (default 900000)
+- `WAITLIST_OFFER_DURATION_MS` (default 600000)
+- `MAINTENANCE_INTERVAL_MS` (default 30000)
 
 ## Health check
 

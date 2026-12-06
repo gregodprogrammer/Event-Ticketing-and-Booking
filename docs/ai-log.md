@@ -616,3 +616,52 @@ The next development work follows the original capstone specification:
 - GitHub Actions CI on pushes and pull requests.
 
 **AI assistance limitation:** Test execution results recorded here are Copilot-reported results. They are not represented as independently executed by ChatGPT.
+## Build 8 — Complete Backend Implementation
+
+### Prompt 1: Build 8 implementation (`docs/build-8.md`)
+
+- **What I asked:** Implement Build 8 across the existing backend: refund policy, paid-booking cancellation, persistent FIFO waitlists, timed offers, unpaid-booking expiry, maintenance jobs, API contracts and comprehensive tests. Preserve the existing architecture, support both memory and SQLite repositories, and do not commit or push.
+- **What came back:** Refund calculation, cancellation and refund recovery, waitlist services and persistence, timed offers, booking expiry, maintenance processing, API/OpenAPI updates and Build 8 tests. Copilot reported 329 passing tests and two failures in the initial full-suite run.
+- **What was wrong (or missing):** The initial implementation needed further hardening of waitlist acceptance invariants and maintenance startup/recovery. The two HTTP static-file tests remained failing because `public/index.html` and `public/docs.html` were absent.
+
+### Prompt 2: Build 8 final backend hardening
+
+- **What I asked:** Audit and strengthen waitlist acceptance consistency across SQLite and memory repositories, prevent mismatched or duplicate acceptance, preserve held inventory, make acceptance atomic, and improve maintenance startup, recovery, overlap protection and shutdown. Add regression tests without changing frontend assets or performing Git operations.
+- **What came back:** Both repositories received matching acceptance validation; SQLite acceptance remained transactional; additional rollback, invalid-acceptance and maintenance-recovery tests were added. Copilot reported 342 total tests, 340 passed and 2 failed.
+- **What was wrong (or missing):** Initial hardening test attempts exposed test-fixture and expiry-boundary issues, which were corrected. Independent verification under Node.js v22.23.5 confirmed 340 passing tests and the same two known missing-frontend-static-file failures.
+
+### Independent verification and review
+
+**Verification performed:** Node.js v22.23.5 and npm 10.9.9 were activated through NVM in WSL. The full `npm test` command was executed independently. Result: 342 tests, 340 passed and 2 failed. `git diff --check` completed without whitespace errors; only line-ending warnings were reported.
+
+**Human/architectural oversight:** The Build 8 scope, repository parity requirements, atomicity expectations, test interpretation and frontend/backend failure classification were reviewed separately from Copilot's implementation report.
+
+**AI contribution:** Copilot performed the implementation, code edits and test creation. ChatGPT supported architecture, review and interpretation of verification evidence.
+
+**Outstanding:** The two static-file failures remain an integration dependency. No claim is made that the full test suite is green or that production readiness has been established.
+
+**Git status:** No commit, push or merge was performed during implementation or independent verification.
+
+### Build 8 — Payment Gateway Exception Recovery
+
+Additional targeted AI-assisted implementation and review:
+
+Problem identified:
+- A payment gateway exception could leave a booking in the `paying` state, preventing a normal retry.
+
+Implementation:
+- Updated `bookingService.pay()` to catch gateway exceptions.
+- Releases the payment claim through `repository.releasePaymentClaim()`.
+- Returns the domain error `PAYMENT_UNAVAILABLE`.
+- Retains the booking reference as the stable idempotency key for retries.
+- Added tests for gateway exceptions followed by successful retry, and for successful gateway charges whose responses are lost.
+
+Verification:
+- Focused payment recovery tests: 4 passed.
+- Payment API regression tests: 8 passed.
+- Build 8 service tests: 34 passed.
+- Full regression suite under Node.js v22.23.5: 346 tests, 344 passed, 2 failed.
+
+The two remaining full-suite failures concern missing public HTML assets and are documented in the development log.
+
+Copilot assisted with implementation; ChatGPT assisted with code review; the developer independently ran the tests and reviewed the results.

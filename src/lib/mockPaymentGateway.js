@@ -16,9 +16,16 @@ import { newId } from '../domain/ids.js';
 export const SUCCESS_TOKEN = 'tok_success';
 export const DECLINED_TOKEN = 'tok_declined';
 
-export function createMockPaymentGateway({ delayMs = 0 } = {}) {
+export function createMockPaymentGateway({ delayMs = 0, refundFailures = 0 } = {}) {
   const chargesByKey = new Map();
+  const chargesById = new Map();
+  const refundsByKey = new Map();
   let chargeCount = 0;
+  let refundCount = 0;
+
+  if (!Number.isSafeInteger(refundFailures) || refundFailures < 0) {
+    throw new TypeError('refundFailures must be a non-negative integer');
+  }
 
   return {
     async charge({ amountCents, paymentToken, idempotencyKey }) {
@@ -34,12 +41,49 @@ export function createMockPaymentGateway({ delayMs = 0 } = {}) {
       chargeCount += 1;
       const result = { status: 'succeeded', chargeId: `ch_${newId()}`, amountCents };
       chargesByKey.set(idempotencyKey, result);
+      chargesById.set(result.chargeId, result);
       return result;
     },
 
-    // For tests: how many times money was actually taken.
+    async refund({ chargeId, amountCents, idempotencyKey }) {
+      if (delayMs > 0) await new Promise((resolve) => setTimeout(resolve, delayMs));
+
+      const previous = refundsByKey.get(idempotencyKey);
+      if (previous) return previous;
+
+      const charge = chargesById.get(chargeId);
+      if (
+        !charge ||
+        !Number.isSafeInteger(amountCents) ||
+        amountCents < 0 ||
+        amountCents > charge.amountCents ||
+        typeof idempotencyKey !== 'string' ||
+        idempotencyKey.trim() === ''
+      ) {
+        throw new TypeError('Refund details do not match a successful charge');
+      }
+
+      if (refundFailures > 0) {
+        refundFailures -= 1;
+        throw new Error('Mock refund provider is temporarily unavailable');
+      }
+
+      refundCount += 1;
+      const result = {
+        status: 'succeeded',
+        refundId: `re_${newId()}`,
+        chargeId,
+        amountCents,
+      };
+      refundsByKey.set(idempotencyKey, result);
+      return result;
+    },
+
     get chargeCount() {
       return chargeCount;
+    },
+    get refundCount() {
+      return refundCount;
     },
   };
 }

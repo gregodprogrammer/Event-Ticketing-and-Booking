@@ -784,3 +784,130 @@ The backend is conditionally ready for integration of the implemented API functi
 
 No Git staging, commit or push operations were performed during the final verification exercise.
 
+
+## Build 8 — Refunds, Waitlist, Booking Expiry and Maintenance
+
+**Date:** 6 December 2026
+
+**AI tool:** GitHub Copilot Agent in VS Code. ChatGPT assisted with architecture, review guidance and independent test verification.
+
+**Status:** Implementation completed; independent regression verification completed. Ready for final integration review and pull request.
+
+### Objective
+
+Implement the Build 8 requirements from `docs/build-8.md`:
+
+- Time-based refund policy.
+- Safe cancellation and refund of paid bookings.
+- Persistent FIFO waitlists.
+- Timed seat offers and offer expiry.
+- Expiry of unpaid bookings and release of reserved seats.
+- Maintenance and recovery jobs.
+- Automated tests covering the required business rules.
+
+### Implementation
+
+Implemented the refund policy in `src/domain/refundPolicy.js`.
+
+Implemented paid-booking cancellation and refund processing, including:
+- Full refund at seven days or more before the event.
+- 50% refund at two days or more but less than seven days.
+- Zero refund under two days.
+- Rejection when the event has started.
+- Idempotent refund processing and protection against repeated seat release.
+
+Implemented waitlist functionality in `src/services/waitlistService.js` and the memory and SQLite repositories.
+
+Implemented:
+- Waitlist registration and duplicate-entry rejection.
+- FIFO selection of waiting attendees.
+- Timed offers that hold available seats.
+- Offer acceptance and expiry.
+- Passing expired offers to the next attendee.
+- Persistence of waitlist entries, offers and refund records in SQLite.
+
+Implemented unpaid-booking expiry and maintenance processing in `src/jobs/maintenance.js`.
+
+Maintenance includes recovery of overdue bookings, expired offers and pending refunds. The server starts maintenance after listening and supports clean shutdown.
+
+### Hardening and corrections
+
+A further implementation audit identified the need to enforce matching attendee, booking, tier, event and quantity details during waitlist-offer acceptance.
+
+Both repositories were hardened to enforce equivalent acceptance invariants. SQLite acceptance and related state changes are protected by a transaction. Acceptance does not reserve the already-held seats a second time.
+
+Additional tests cover invalid acceptance details, duplicate acceptance, rollback, startup recovery, scheduled-run failures and overlapping maintenance executions.
+
+### Files changed
+
+- `docs/api-examples.md`
+- `docs/openapi.json`
+- `src/config.js`
+- `src/db/connection.js`
+- `src/db/schema.sql`
+- `src/http/app.js`
+- `src/http/openapi.js`
+- `src/http/routes.js`
+- `src/lib/mockPaymentGateway.js`
+- `src/repositories/memory.js`
+- `src/repositories/sqlite.js`
+- `src/server.js`
+- `src/services/bookingService.js`
+- `src/domain/refundPolicy.js`
+- `src/jobs/`
+- `src/services/waitlistService.js`
+- `test/api.test.js`
+- `test/openapi.test.js`
+- `test/build8.test.js`
+- `test/refundPolicy.test.js`
+
+### Independent verification
+
+**Runtime:**
+- Node.js v22.23.5
+- npm 10.9.9
+
+**Full test suite:**
+- Total tests: 342
+- Passed: 340
+- Failed: 2
+- Test suites: 61
+
+The two outstanding failures are the known frontend static-file tests:
+- `serves the public index`: `/` returns 404 because `public/index.html` is absent.
+- `serves an extensionless path as its .html page`: `/docs` returns 404 because `public/docs.html` is absent.
+
+These are frontend integration dependencies and were not addressed by creating placeholder frontend assets.
+
+`git diff --check` completed without whitespace errors. Two line-ending warnings were reported.
+
+### Outcome
+
+Build 8 backend implementation and hardening are complete against the reviewed requirements. The refund, waitlist, offer-expiry, booking-expiry and maintenance tests pass.
+
+The full suite is not completely green because of the two known missing frontend static assets. This limitation is recorded rather than concealed.
+
+**Git status at verification:** No commit or push had been performed. Work remained on `feature/build-8-refunds-waitlist-expiry`.
+
+**Next step:** Complete final integration review, commit the Build 8 implementation and documentation on the feature branch, push to GitHub and submit a pull request into `development`.
+
+### Build 8 — Payment Gateway Recovery and Final Verification
+
+Payment recovery hardening:
+- Releases the payment claim when the payment gateway throws an exception.
+- Returns PAYMENT_UNAVAILABLE so the attendee can retry.
+- Uses the booking reference as the stable payment idempotency key.
+- Tests cover gateway exceptions, successful charges with lost responses, and safe retries.
+
+Final full regression verification:
+- Runtime: Node.js v22.23.5, npm 10.9.9.
+- Total tests: 346.
+- Passed: 344.
+- Failed: 2.
+- Test suites: 61.
+
+The two remaining failures are HTTP static-file tests:
+- Serving the public index.
+- Serving an extensionless path as its .html page.
+
+Both return 404 because the working repository does not contain the expected public HTML files. These remain frontend/static asset integration issues, not Build 8 refund or waitlist service failures.
