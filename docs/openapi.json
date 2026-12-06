@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Event Ticketing API",
-    "version": "0.5.0",
-    "description": "Create accounts, log in, create events and ticket tiers, publish them, search, book, pay with a mock card and cancel.\n\nSince Build 5, data is stored in **SQLite** (`data/ticketing.db`) and survives a restart. When many people book the last seats at the same moment, exactly enough of them succeed and the rest get `SOLD_OUT`.\n\n**Authentication.** Register or log in to receive a JWT access token. Protected event operations require the Organizer role; booking operations require the Attendee role. Public registration creates Attendee accounts only.\n\n**Money** is always a whole number of the smallest unit (kobo or cents): `500000` is 5,000.00.\n\n**Errors** always have the same shape: `{ \"error\": { \"code\": \"SOLD_OUT\", \"message\": \"...\" } }`."
+    "version": "0.8.0",
+    "description": "Create accounts, log in, create events and ticket tiers, publish them, search, book, pay with a mock card, cancel with refunds, and join timed waitlists.\n\nSince Build 5, data is stored in **SQLite** (`data/ticketing.db`) and survives a restart. When many people book the last seats at the same moment, exactly enough of them succeed and the rest get `SOLD_OUT`.\n\n**Authentication.** Register or log in to receive a JWT access token. Protected event operations require the Organizer role; booking operations require the Attendee role. Public registration creates Attendee accounts only.\n\n**Money** is always a whole number of the smallest unit (kobo or cents): `500000` is 5,000.00.\n\n**Errors** always have the same shape: `{ \"error\": { \"code\": \"SOLD_OUT\", \"message\": \"...\" } }`."
   },
   "servers": [
     {
@@ -27,6 +27,10 @@
     {
       "name": "Bookings",
       "description": "Attendees book, pay and cancel. Only the person who made a booking can see or change it."
+    },
+    {
+      "name": "Waitlist",
+      "description": "Attendees join FIFO waitlists and accept time-limited seat offers."
     },
     {
       "name": "System"
@@ -1055,7 +1059,7 @@
             }
           },
           "409": {
-            "description": "The booking is already paid or cancelled. Possible codes: `INVALID_TRANSITION`.",
+            "description": "The booking is already paid, cancelled, or expired. Possible codes: `BOOKING_EXPIRED`, `INVALID_TRANSITION`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1072,8 +1076,8 @@
         "tags": [
           "Bookings"
         ],
-        "summary": "Cancel an unpaid booking",
-        "description": "Requires the Attendee role. Cancels a `pending` booking and gives its seats back. Paid bookings need a refund, which arrives in Build 8.",
+        "summary": "Cancel a booking",
+        "description": "Requires the Attendee role. Cancels a pending booking or cancels a paid booking using the time-based refund policy. Seats are released once and newly available seats may be offered to the waitlist.",
         "operationId": "cancel",
         "security": [
           {
@@ -1093,7 +1097,384 @@
         ],
         "responses": {
           "200": {
-            "description": "The booking, now cancelled.",
+            "description": "The booking, now cancelled or refunded.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancellationResult"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Bearer access token is missing or invalid. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not have the required role or ownership permission. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The booking cannot be cancelled or the event has started. Possible codes: `EVENT_STARTED`, `INVALID_STATE`, `INVALID_TRANSITION`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The refund provider could not confirm the refund. Retry to resume the same idempotent refund. Possible codes: `REFUND_PENDING`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/bookings/{reference}/refund-preview": {
+      "get": {
+        "tags": [
+          "Bookings"
+        ],
+        "summary": "Preview a booking cancellation refund",
+        "description": "Requires the Attendee role and booking ownership. Returns the current time-based refund calculation without changing the booking.",
+        "operationId": "previewCancellation",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "reference",
+            "in": "path",
+            "required": true,
+            "description": "Booking reference, for example `A4WMMBBT`",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The calculated refund preview.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RefundPreview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Bearer access token is missing or invalid. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not have the required role or ownership permission. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Only a paid booking that has not entered cancellation can be previewed. Possible codes: `INVALID_STATE`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/waitlist": {
+      "post": {
+        "tags": [
+          "Waitlist"
+        ],
+        "summary": "Join a sold-out ticket tier waitlist",
+        "description": "Requires the Attendee role. Entries are ordered FIFO. Only one active entry per attendee and tier is allowed.",
+        "operationId": "joinWaitlist",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewWaitlistEntry"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new waitlist entry.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitlistEntry"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The input is missing or wrong. Possible codes: `VALIDATION`, `INVALID_JSON`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Bearer access token is missing or invalid. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not have the required role or ownership permission. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The tier is not sold out, the entry is a duplicate, or the event is not open. Possible codes: `ALREADY_ON_WAITLIST`, `INVALID_STATE`, `NOT_SOLD_OUT`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/waitlist/offers/{id}": {
+      "get": {
+        "tags": [
+          "Waitlist"
+        ],
+        "summary": "Retrieve a waitlist offer",
+        "description": "Requires the Attendee role and ownership of the offer.",
+        "operationId": "getWaitlistOffer",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The offer status and acceptance deadline.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WaitlistOffer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Bearer access token is missing or invalid. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not have the required role or ownership permission. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It does not exist (or is a draft you cannot see). Possible codes: `NOT_FOUND`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/waitlist/offers": {
+      "get": {
+        "tags": [
+          "Waitlist"
+        ],
+        "summary": "List the attendee’s active waitlist offers",
+        "description": "Requires the Attendee role. Only active offers belonging to the authenticated attendee are returned.",
+        "operationId": "listWaitlistOffers",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The attendee’s active offers.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "offers"
+                  ],
+                  "properties": {
+                    "offers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/WaitlistOffer"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The Bearer access token is missing or invalid. Possible codes: `UNAUTHENTICATED`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "You do not have the required role or ownership permission. Possible codes: `FORBIDDEN`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/waitlist/offers/{id}/accept": {
+      "post": {
+        "tags": [
+          "Waitlist"
+        ],
+        "summary": "Accept a waitlist offer",
+        "description": "Requires the Attendee role and ownership of an active, unexpired offer. Creates a pending booking using the already-held seats.",
+        "operationId": "acceptWaitlistOffer",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The pending booking created from the offer.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1133,7 +1514,7 @@
             }
           },
           "409": {
-            "description": "The booking is paid or already cancelled. Possible codes: `INVALID_STATE`, `INVALID_TRANSITION`.",
+            "description": "The offer has expired or is no longer active. Possible codes: `INVALID_STATE`, `OFFER_EXPIRED`.",
             "content": {
               "application/json": {
                 "schema": {
@@ -1595,6 +1976,183 @@
             "format": "date-time"
           },
           "cancelledAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiredAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CancellationResult": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Booking"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "refundAmountCents": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "refundStatus": {
+                "type": "string",
+                "enum": [
+                  "succeeded"
+                ]
+              },
+              "refundReference": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "refundedAt": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            }
+          }
+        ]
+      },
+      "RefundPreview": {
+        "type": "object",
+        "required": [
+          "reference",
+          "amountCents",
+          "startsAt",
+          "refundAmountCents",
+          "percentage",
+          "policyTier"
+        ],
+        "properties": {
+          "reference": {
+            "type": "string"
+          },
+          "amountCents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "refundAmountCents": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "percentage": {
+            "type": "integer",
+            "enum": [
+              0,
+              50,
+              100
+            ]
+          },
+          "policyTier": {
+            "type": "string",
+            "enum": [
+              "none",
+              "partial",
+              "full"
+            ]
+          }
+        }
+      },
+      "NewWaitlistEntry": {
+        "type": "object",
+        "required": [
+          "tierId",
+          "quantity"
+        ],
+        "properties": {
+          "tierId": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10
+          }
+        }
+      },
+      "WaitlistEntry": {
+        "type": "object",
+        "required": [
+          "waitlistEntryId",
+          "tierId",
+          "quantity",
+          "position",
+          "status"
+        ],
+        "properties": {
+          "waitlistEntryId": {
+            "type": "string"
+          },
+          "tierId": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "offered"
+            ]
+          }
+        }
+      },
+      "WaitlistOffer": {
+        "type": "object",
+        "required": [
+          "id",
+          "tierId",
+          "quantity",
+          "status",
+          "createdAt",
+          "expiresAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tierId": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "offered",
+              "accepted",
+              "expired"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "acceptedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiredAt": {
             "type": "string",
             "format": "date-time"
           }

@@ -28,9 +28,25 @@ function migrateUserColumns(db) {
   }
 }
 
+function migrateBookingColumns(db) {
+  const table = db
+    .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bookings'")
+    .get();
+  if (!table) return;
+
+  const columns = new Set(db.prepare('PRAGMA table_info(bookings)').all().map((column) => column.name));
+  if (!columns.has('operation')) {
+    db.exec("ALTER TABLE bookings ADD COLUMN operation TEXT CHECK (operation IN ('paying', 'refunding'))");
+  }
+  if (!columns.has('expired_at')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN expired_at TEXT');
+  }
+}
+
 function initializeDatabase(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
+    migrateBookingColumns(db);
     db.exec(SCHEMA);
     migrateUserColumns(db);
     db.exec('COMMIT');

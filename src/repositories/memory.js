@@ -7,6 +7,7 @@
 // editing an object it was handed. That is how a real database behaves too.
 
 import { DomainError } from '../domain/errors.js';
+import { newId } from '../domain/ids.js';
 
 const USER_STATUSES = new Set(['active', 'pending', 'disabled']);
 
@@ -101,6 +102,9 @@ export function createMemoryRepository() {
   const events = new Map(); // eventId -> event
   const tiers = new Map(); // tierId -> tier
   const bookings = new Map(); // reference -> booking  (O(1) lookup by reference)
+  const refunds = new Map(); // booking reference -> refund
+  const waitlistEntries = new Map(); // entry id -> entry
+  const waitlistOffers = new Map(); // offer id -> offer
   const staffInvitations = new Map(); // tokenHash -> invitation
   const staffAssignments = new Map(); // JSON([staffUserId, eventId]) -> assignment
 
@@ -401,12 +405,274 @@ export function createMemoryRepository() {
       bookings.set(booking.reference, copy(booking));
       return copy(booking);
     },
+    async insertBookingWithReservation(booking) {
+      const tier = tiers.get(booking.tierId);
+      if (!tier || tier.sold + booking.quantity > tier.capacity) return undefined;
+      if (bookings.has(booking.reference)) {
+        throw new DomainError('REFERENCE_TAKEN', 'Booking reference is already in use');
+      }
+      ensureUser(booking.userId);
+      tier.sold += booking.quantity;
+      bookings.set(booking.reference, copy(booking));
+      return copy(booking);
+    },
     async findBookingByReference(reference) {
       return copy(bookings.get(reference));
     },
     async updateBooking(booking) {
       bookings.set(booking.reference, copy(booking));
       return copy(booking);
+    },
+    async claimPayment(reference) {
+      const booking = bookings.get(reference);
+      if (!booking || booking.status !== 'pending' || booking.operation || booking.expiredAt) return false;
+      bookings.set(reference, { ...booking, operation: 'paying' });
+      return true;
+    },
+    async completePayment(reference, chargeId, paidAt) {
+      const booking = bookings.get(reference);
+      if (!booking || booking.status !== 'pending' || booking.operation !== 'paying') return false;
+      bookings.set(reference, { ...booking, status: 'paid', chargeId, paidAt, operation: null });
+      return true;
+    },
+    async releasePaymentClaim(reference) {
+      const booking = bookings.get(reference);
+      if (!booking || booking.status !== 'pending' || booking.operation !== 'paying') return false;
+      bookings.set(reference, { ...booking, operation: null });
+      return true;
+    },
+    async cancelPendingBooking(reference, cancelledAt, expiredAt = null) {
+      const booking = bookings.get(reference);
+      if (!booking || booking.status !== 'pending' || booking.operation) return undefined;
+      const tier = tiers.get(booking.tierId);
+      if (!tier || tier.sold < booking.quantity) {
+        throw new Error('Booking inventory is inconsistent');
+      }
+      tier.sold -= booking.quantity;
+      const updated = {
+        ...booking,
+        status: 'cancelled',
+        cancelledAt,
+        ...(expiredAt ? { expiredAt } : {}),
+      };
+      bookings.set(reference, updated);
+      return copy(updated);
+    },
+    async beginRefundCancellation(reference, refund) {
+      const booking = bookings.get(reference);
+      if (!booking || booking.status !== 'paid') return undefined;
+      if (booking.operation === 'refunding') return copy(refunds.get(reference));
+      if (booking.operation) return undefined;
+
+      const record = {
+        id: refund.id,
+        bookingReference: reference,
+        amountCents: refund.amountCents,
+        status: refund.status ?? 'pending',
+        idempotencyKey: refund.idempotencyKey,
+        gatewayReference: null,
+        createdAt: refund.createdAt,
+        completedAt: null,
+      };
+      bookings.set(reference, { ...booking, operation: 'refunding' });
+      refunds.set(reference, copy(record));
+      return copy(record);
+    },
+    async findRefundByBookingReference(reference) {
+      return copy(refunds.get(reference));
+    },
+    async listPendingRefunds() {
+      return [...refunds.values()]
+        .filter((refund) => refund.status === 'pending')
+        .map((refund) => ({ booking: copy(bookings.get(refund.bookingReference)), refund: copy(refund) }));
+    },
+    async completeRefundCancellation(reference, gatewayReference, completedAt) {
+      const booking = bookings.get(reference);
+      const refund = refunds.get(reference);
+      if (
+        !booking ||
+        !refund ||
+        booking.status !== 'paid' ||
+        booking.operation !== 'refunding' ||
+        refund.status !== 'pending'
+      ) {
+        return undefined;
+      }
+      const tier = tiers.get(booking.tierId);
+      if (!tier || tier.sold < booking.quantity) {
+        throw new Error('Booking inventory is inconsistent');
+      }
+      tier.sold -= booking.quantity;
+      const updatedBooking = {
+        ...booking,
+        status: refund.amountCents > 0 ? 'refunded' : 'cancelled',
+        cancelledAt: completedAt,
+        operation: null,
+      };
+      const updatedRefund = {
+        ...refund,
+        status: 'succeeded',
+        gatewayReference: gatewayReference ?? null,
+        completedAt,
+      };
+      bookings.set(reference, updatedBooking);
+      refunds.set(reference, updatedRefund);
+      return { booking: copy(updatedBooking), refund: copy(updatedRefund) };
+    },
+    async addWaitlistEntry(entry) {
+      const tier = tiers.get(entry.tierId);
+      if (!tier) throw new DomainError('NOT_FOUND', 'Ticket tier not found');
+      if (tier.sold < tier.capacity) {
+        throw new DomainError('NOT_SOLD_OUT', 'This ticket tier is not sold out');
+      }
+      const duplicate = [...waitlistEntries.values()].some(
+        (existing) =>
+          existing.attendeeId === entry.attendeeId &&
+          existing.tierId === entry.tierId &&
+          ['waiting', 'offered'].includes(existing.status),
+      );
+      if (duplicate) throw new DomainError('ALREADY_ON_WAITLIST', 'You are already on this waitlist');
+      const saved = { id: newId(), ...copy(entry), status: 'waiting' };
+      waitlistEntries.set(saved.id, saved);
+      const position = [...waitlistEntries.values()].filter(
+        (candidate) =>
+          candidate.tierId === entry.tierId &&
+          ['waiting', 'offered'].includes(candidate.status),
+      ).length;
+      return { ...copy(saved), position };
+    },
+    async listWaitingEntries(tierId) {
+      return [...waitlistEntries.values()]
+        .filter((entry) => entry.tierId === tierId && entry.status === 'waiting')
+        .map(copy);
+    },
+    async createWaitlistOffer({ id, waitlistEntryId, expiresAt, createdAt }) {
+      const entry = waitlistEntries.get(waitlistEntryId);
+      const tier = entry && tiers.get(entry.tierId);
+      if (
+        !entry ||
+        entry.status !== 'waiting' ||
+        !tier ||
+        [...waitlistOffers.values()].some(
+          (offer) => offer.tierId === entry.tierId && offer.status === 'offered',
+        ) ||
+        tier.sold + entry.quantity > tier.capacity
+      ) {
+        return undefined;
+      }
+      const offer = {
+        id,
+        waitlistEntryId,
+        tierId: entry.tierId,
+        quantity: entry.quantity,
+        status: 'offered',
+        createdAt,
+        expiresAt,
+        acceptedAt: null,
+        expiredAt: null,
+      };
+      tier.sold += entry.quantity;
+      waitlistEntries.set(entry.id, { ...entry, status: 'offered' });
+      waitlistOffers.set(id, offer);
+      return { ...copy(offer), attendeeId: entry.attendeeId, eventId: entry.eventId };
+    },
+    async findWaitlistOfferById(id) {
+      const offer = waitlistOffers.get(id);
+      const entry = offer && waitlistEntries.get(offer.waitlistEntryId);
+      return offer && entry ? { ...copy(offer), attendeeId: entry.attendeeId, eventId: entry.eventId } : undefined;
+    },
+    async listWaitlistOffersForAttendee(attendeeId) {
+      return [...waitlistOffers.values()]
+        .filter((offer) => {
+          const entry = waitlistEntries.get(offer.waitlistEntryId);
+          return entry?.attendeeId === attendeeId && offer.status === 'offered';
+        })
+        .map((offer) => {
+          const entry = waitlistEntries.get(offer.waitlistEntryId);
+          return { ...copy(offer), attendeeId: entry.attendeeId, eventId: entry.eventId };
+        });
+    },
+    async listExpiredWaitlistOffers(now) {
+      const nowMs = Date.parse(now);
+      return [...waitlistOffers.values()]
+        .filter((offer) => offer.status === 'offered' && Date.parse(offer.expiresAt) <= nowMs)
+        .map((offer) => {
+          const entry = waitlistEntries.get(offer.waitlistEntryId);
+          return { ...copy(offer), attendeeId: entry.attendeeId, eventId: entry.eventId };
+        });
+    },
+    async expireWaitlistOffer(id, now) {
+      const offer = waitlistOffers.get(id);
+      if (
+        !offer ||
+        offer.status !== 'offered' ||
+        Date.parse(offer.expiresAt) > Date.parse(now)
+      ) {
+        return undefined;
+      }
+      const tier = tiers.get(offer.tierId);
+      const entry = waitlistEntries.get(offer.waitlistEntryId);
+      if (!tier || tier.sold < offer.quantity || !entry) {
+        throw new Error('Waitlist offer inventory is inconsistent');
+      }
+      tier.sold -= offer.quantity;
+      const expiredOffer = { ...offer, status: 'expired', expiredAt: now };
+      waitlistOffers.set(id, expiredOffer);
+      waitlistEntries.set(entry.id, { ...entry, status: 'expired' });
+      return { ...copy(expiredOffer), attendeeId: entry.attendeeId, eventId: entry.eventId };
+    },
+    async acceptWaitlistOffer({ offerId, attendeeId, booking, now }) {
+      const offer = waitlistOffers.get(offerId);
+      const entry = offer && waitlistEntries.get(offer.waitlistEntryId);
+      const tier = offer && tiers.get(offer.tierId);
+      const event = entry && events.get(entry.eventId);
+      if (
+        !offer ||
+        !entry ||
+        offer.status !== 'offered' ||
+        entry.status !== 'offered' ||
+        entry.attendeeId !== attendeeId ||
+        entry.tierId !== offer.tierId ||
+        entry.quantity !== offer.quantity ||
+        Date.parse(offer.expiresAt) <= Date.parse(now) ||
+        booking.userId !== attendeeId ||
+        booking.tierId !== offer.tierId ||
+        booking.quantity !== offer.quantity ||
+        booking.eventId !== entry.eventId ||
+        booking.status !== 'pending' ||
+        bookings.has(booking.reference) ||
+        !tier ||
+        tier.eventId !== entry.eventId ||
+        tier.sold < offer.quantity ||
+        !event ||
+        event.status !== 'published'
+      ) {
+        return undefined;
+      }
+      const acceptedOffer = { ...offer, status: 'accepted', acceptedAt: now };
+      waitlistOffers.set(offerId, acceptedOffer);
+      waitlistEntries.set(entry.id, { ...entry, status: 'accepted' });
+      ensureUser(attendeeId);
+      bookings.set(booking.reference, copy(booking));
+      return copy(booking);
+    },
+    async listWaitlistTierIdsWithWaiting() {
+      return [...new Set(
+        [...waitlistEntries.values()]
+          .filter((entry) => entry.status === 'waiting')
+          .map((entry) => entry.tierId),
+      )];
+    },
+    async listExpiredPendingBookings(cutoff) {
+      const cutoffMs = Date.parse(cutoff);
+      return [...bookings.values()]
+        .filter(
+          (booking) =>
+            booking.status === 'pending' &&
+            !booking.operation &&
+            Date.parse(booking.createdAt) < cutoffMs,
+        )
+        .map(copy);
     },
 
     close() {},

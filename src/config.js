@@ -26,3 +26,23 @@ if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) {
 // Where the server keeps its SQLite file. data/ is in .gitignore.
 const DEFAULT_DATABASE_PATH = fileURLToPath(new URL('../data/ticketing.db', import.meta.url));
 export const DATABASE_PATH = process.env.DATABASE_PATH || DEFAULT_DATABASE_PATH;
+
+function positiveDuration(name, fallback) {
+  const value = process.env[name];
+  if (value === undefined || value === '') return fallback;
+  const duration = Number(value);
+  if (!Number.isSafeInteger(duration) || duration <= 0) {
+    throw new RangeError(`${name} must be a positive integer number of milliseconds`);
+  }
+  return duration;
+}
+
+export const BOOKING_HOLD_DURATION_MS = positiveDuration(
+  'BOOKING_HOLD_DURATION_MS',
+  15 * 60 * 1000,
+);
+export const WAITLIST_OFFER_DURATION_MS = positiveDuration(
+  'WAITLIST_OFFER_DURATION_MS',
+  10 * 60 * 1000,
+);
+export const MAINTENANCE_INTERVAL_MS = positiveDuration('MAINTENANCE_INTERVAL_MS', 30 * 1000);

@@ -22,7 +22,7 @@ function searchCriteria(query) {
 
 export function registerApiRoutes(
   router,
-  { authService, authGuards, eventService, bookingService, staffService },
+  { authService, authGuards, eventService, bookingService, staffService, waitlistService },
 ) {
   const { requireRole, withOptionalUser } = authGuards;
   router.get('/openapi.json', () => ({ status: 200, body: openApiDocument }));
@@ -119,11 +119,51 @@ export function registerApiRoutes(
     })),
   );
 
+  router.get(
+    '/api/bookings/:reference/refund-preview',
+    requireRole(['attendee'], async ({ params, user }) => ({
+      status: 200,
+      body: await bookingService.previewCancellation(user.id, params.reference),
+    })),
+  );
+
   router.post(
     '/api/bookings/:reference/cancel',
     requireRole(['attendee'], async ({ params, user }) => ({
       status: 200,
       body: await bookingService.cancel(user.id, params.reference),
+    })),
+  );
+
+  router.post(
+    '/api/waitlist',
+    requireRole(['attendee'], async ({ body, user }) => ({
+      status: 201,
+      body: await waitlistService.join(user.id, body),
+    })),
+  );
+
+  router.get(
+    '/api/waitlist/offers',
+    requireRole(['attendee'], async ({ user }) => ({
+      status: 200,
+      body: { offers: await waitlistService.listMyOffers(user.id) },
+    })),
+  );
+
+  router.get(
+    '/api/waitlist/offers/:id',
+    requireRole(['attendee'], async ({ params, user }) => ({
+      status: 200,
+      body: await waitlistService.getOffer(user.id, params.id),
+    })),
+  );
+
+  router.post(
+    '/api/waitlist/offers/:id/accept',
+    requireRole(['attendee'], async ({ params, user }) => ({
+      status: 201,
+      body: await waitlistService.acceptOffer(user.id, params.id),
     })),
   );
 
