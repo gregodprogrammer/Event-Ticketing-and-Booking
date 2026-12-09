@@ -11,6 +11,8 @@ import { createBookingService } from './services/bookingService.js';
 import { createEventService } from './services/eventService.js';
 import { createStaffService } from './services/staffService.js';
 import { createWaitlistService } from './services/waitlistService.js';
+import { createCheckinService } from './services/checkinService.js';
+import { createRateLimiter } from './lib/rateLimit.js';
 import {
   ACCESS_TOKEN_SECRET,
   BOOKING_HOLD_DURATION_MS,
@@ -18,6 +20,10 @@ import {
   MAINTENANCE_INTERVAL_MS,
   PORT,
   WAITLIST_OFFER_DURATION_MS,
+  TICKET_TOKEN_SECRET,
+  LOGIN_RATE_LIMIT,
+  CHECKIN_RATE_LIMIT,
+  RATE_LIMIT_WINDOW_MS,
 } from './config.js';
 
 // The one place where the layers are wired together. Tests call this too, and
@@ -30,6 +36,14 @@ function createApplication({
   now = () => new Date(),
   bookingHoldDurationMs = BOOKING_HOLD_DURATION_MS,
   offerDurationMs = WAITLIST_OFFER_DURATION_MS,
+  loginRateLimiter = createRateLimiter({
+    limit: LOGIN_RATE_LIMIT,
+    windowMs: RATE_LIMIT_WINDOW_MS,
+  }),
+  checkinRateLimiter = createRateLimiter({
+    limit: CHECKIN_RATE_LIMIT,
+    windowMs: RATE_LIMIT_WINDOW_MS,
+  }),
 } = {}) {
   const authService = createAuthService({ repository, tokenSecret });
   const authGuards = createAuthGuards({ repository, tokenSecret });
@@ -38,10 +52,16 @@ function createApplication({
   const bookingService = createBookingService({
     repository,
     paymentGateway,
+    ticketTokenSecret: TICKET_TOKEN_SECRET,
     now,
     onSeatsFreed: waitlistService.offerAvailable,
   });
   const staffService = createStaffService({ repository });
+  const checkinService = createCheckinService({
+    repository,
+    ticketTokenSecret: TICKET_TOKEN_SECRET,
+    now,
+  });
   const maintenanceJob = createMaintenanceJob({
     repository,
     bookingService,
@@ -56,8 +76,13 @@ function createApplication({
     bookingService,
     staffService,
     waitlistService,
+    checkinService,
   });
-  return { server: createAppServer({ router }), maintenanceJob, repository };
+  return {
+    server: createAppServer({ router, loginRateLimiter, checkinRateLimiter }),
+    maintenanceJob,
+    repository,
+  };
 }
 
 export function createTicketingServer(options = {}) {

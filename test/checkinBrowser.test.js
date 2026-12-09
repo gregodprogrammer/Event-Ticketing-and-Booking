@@ -1,0 +1,327 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
+import QRCode from 'qrcode';
+
+const jsQrBundle = await readFile(new URL('../public/js/jsQR.js', import.meta.url), 'utf8');
+const checkinScript = await readFile(new URL('../public/js/checkin.js', import.meta.url), 'utf8');
+
+function makeQrPixels(text) {
+  const { modules } = QRCode.create(text);
+  const scale = 8;
+  const quietZone = 4;
+  const size = (modules.size + quietZone * 2) * scale;
+  const data = new Uint8ClampedArray(size * size * 4);
+  data.fill(255);
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) data[(y * size + x) * 4 + 3] = 255;
+  }
+  for (let row = 0; row < modules.size; row += 1) {
+    for (let column = 0; column < modules.size; column += 1) {
+      if (!modules.data[row * modules.size + column]) continue;
+      for (let y = 0; y < scale; y += 1) {
+        for (let x = 0; x < scale; x += 1) {
+          const pixelX = (column + quietZone) * scale + x;
+          const pixelY = (row + quietZone) * scale + y;
+          const offset = (pixelY * size + pixelX) * 4;
+          data[offset] = 0;
+          data[offset + 1] = 0;
+          data[offset + 2] = 0;
+        }
+      }
+    }
+  }
+  return { data, width: size, height: size };
+}
+
+function makePage({ image, getUserMedia, fetch: fetchMock } = {}) {
+  class Element {
+    constructor(id) {
+      this.id = id;
+      this.value = '';
+      this.textContent = '';
+      this.hidden = id === 'camera-preview' || id === 'qr-frame';
+      this.disabled = id === 'stop-camera';
+      this.listeners = new Map();
+      this.srcObject = null;
+      this.readyState = 0;
+      this.videoWidth = 0;
+      this.videoHeight = 0;
+    }
+
+    addEventListener(name, callback) {
+      this.listeners.set(name, callback);
+    }
+
+    async play() {
+      this.readyState = 2;
+      this.videoWidth = image?.width ?? 240;
+      this.videoHeight = image?.height ?? 240;
+    }
+
+    click() {
+      return this.listeners.get('click')?.();
+    }
+
+    async submit() {
+      let defaultPrevented = false;
+      await this.listeners.get('submit')?.({
+        preventDefault() {
+          defaultPrevented = true;
+        },
+      });
+      assert.equal(defaultPrevented, true);
+    }
+  }
+
+  const ids = [
+    'checkin-form',
+    'access-token',
+    'event-id',
+    'ticket-code',
+    'manual-checkin',
+    'start-camera',
+    'stop-camera',
+    'camera-preview',
+    'qr-frame',
+    'checkin-message',
+  ];
+  const elements = new Map(ids.map((id) => [id, new Element(id)]));
+  const callbacks = new Map();
+  const windowListeners = new Map();
+  let nextFrameId = 0;
+  const pageWindow = {
+    requestAnimationFrame(callback) {
+      const id = ++nextFrameId;
+      callbacks.set(id, callback);
+      return id;
+    },
+    cancelAnimationFrame(id) {
+      callbacks.delete(id);
+    },
+    addEventListener(name, callback) {
+      windowListeners.set(name, callback);
+    },
+    jsQR: undefined,
+  };
+  let trackStopCount = 0;
+  const stream = {
+    getTracks: () => [{ stop: () => { trackStopCount += 1; } }],
+  };
+  const canvas = elements.get('qr-frame');
+  canvas.getContext = () => ({
+    drawImage() {},
+    getImageData: () => image ?? {
+      data: new Uint8ClampedArray(240 * 240 * 4),
+      width: 240,
+      height: 240,
+    },
+  });
+  const context = {
+    document: {
+      querySelector(selector) {
+        return elements.get(selector.slice(1));
+      },
+    },
+    navigator: {
+      mediaDevices: {
+        getUserMedia: getUserMedia ?? (async () => stream),
+      },
+    },
+    window: pageWindow,
+    self: pageWindow,
+    fetch: fetchMock ?? (async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        reference: 'A4WMMBBT',
+        checkedInAt: '2026-01-02T10:00:00.000Z',
+      }),
+    })),
+    Uint8ClampedArray,
+    Map,
+    Math,
+  };
+  vm.runInNewContext(jsQrBundle, context);
+  vm.runInNewContext(checkinScript, context);
+
+  return {
+    elements,
+    stream,
+    get trackStopCount() {
+      return trackStopCount;
+    },
+    runNextFrame() {
+      const entry = callbacks.entries().next().value;
+      if (!entry) throw new Error('No animation frame is queued');
+      callbacks.delete(entry[0]);
+      entry[1]();
+      return entry[1];
+    },
+    get queuedFrames() {
+      return callbacks.size;
+    },
+    closePage() {
+      windowListeners.get('pagehide')?.();
+    },
+  };
+}
+
+async function flush() {
+  await new Promise((resolve) => setImmediate(resolve));
+}
+
+function setStaffContext(page) {
+  page.elements.get('access-token').value = 'staff-access-token';
+  page.elements.get('event-id').value = 'event-1';
+}
+
+describe('check-in camera browser flow', () => {
+  it('decodes an actual QR image generated by the existing qrcode package', () => {
+    const qr = makeQrPixels('signed-ticket-token');
+    const context = { self: null, Uint8ClampedArray };
+    context.self = context;
+    vm.runInNewContext(jsQrBundle, context);
+    const jsQR = context.jsQR;
+    const decoded = jsQR(qr.data, qr.width, qr.height);
+    assert.equal(decoded.data, 'signed-ticket-token');
+  });
+
+  it('submits a decoded camera ticket once and shows admission confirmation', async () => {
+    const qr = makeQrPixels('signed-ticket-token');
+    const requests = [];
+    const page = makePage({
+      image: qr,
+      fetch: async (url, options) => {
+        requests.push({ url, options });
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ reference: 'A4WMMBBT', checkedInAt: '2026-01-02T10:00:00.000Z' }),
+        };
+      },
+    });
+    setStaffContext(page);
+
+    await page.elements.get('start-camera').click();
+    await flush();
+    const oldFrame = page.runNextFrame();
+    oldFrame();
+    await flush();
+
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, '/api/checkin');
+    assert.equal(requests[0].options.headers.authorization, 'Bearer staff-access-token');
+    assert.deepEqual(JSON.parse(requests[0].options.body), {
+      eventId: 'event-1',
+      ticketCode: 'signed-ticket-token',
+    });
+    assert.match(page.elements.get('checkin-message').textContent, /Admission confirmed/);
+    assert.equal(page.trackStopCount, 1);
+  });
+
+  it('does not resubmit a repeated frame while the check-in request is pending', async () => {
+    const qr = makeQrPixels('signed-ticket-token');
+    let resolveFetch;
+    let requestCount = 0;
+    const page = makePage({
+      image: qr,
+      fetch: () => {
+        requestCount += 1;
+        return new Promise((resolve) => {
+          resolveFetch = resolve;
+        });
+      },
+    });
+    setStaffContext(page);
+    await page.elements.get('start-camera').click();
+    await flush();
+    const frame = page.runNextFrame();
+    frame();
+    assert.equal(requestCount, 1);
+    frame();
+    assert.equal(requestCount, 1);
+
+    resolveFetch({
+      ok: true,
+      status: 200,
+      json: async () => ({ reference: 'A4WMMBBT', checkedInAt: '2026-01-02T10:00:00.000Z' }),
+    });
+    await flush();
+    assert.match(page.elements.get('checkin-message').textContent, /Admission confirmed/);
+  });
+
+  it('reports camera permission denial with the manual fallback', async () => {
+    const page = makePage({
+      getUserMedia: async () => {
+        const error = new Error('denied');
+        error.name = 'NotAllowedError';
+        throw error;
+      },
+    });
+    setStaffContext(page);
+    await page.elements.get('start-camera').click();
+    await flush();
+    await flush();
+    assert.match(page.elements.get('checkin-message').textContent, /permission was denied/i);
+    assert.match(page.elements.get('checkin-message').textContent, /manually/i);
+  });
+
+  it('releases camera tracks and stops queued frames when scanning is stopped', async () => {
+    const page = makePage();
+    setStaffContext(page);
+    await page.elements.get('start-camera').click();
+    await flush();
+    assert.equal(page.queuedFrames, 1);
+    await page.elements.get('stop-camera').click();
+    assert.equal(page.trackStopCount, 1);
+    assert.equal(page.queuedFrames, 0);
+    assert.equal(page.elements.get('camera-preview').srcObject, null);
+  });
+
+  it('releases camera tracks when the page is closed', async () => {
+    const page = makePage();
+    setStaffContext(page);
+    await page.elements.get('start-camera').click();
+    await flush();
+    page.closePage();
+    assert.equal(page.trackStopCount, 1);
+    assert.equal(page.queuedFrames, 0);
+    assert.equal(page.elements.get('camera-preview').srcObject, null);
+  });
+
+  it('ignores frames without a decodable QR code', async () => {
+    const page = makePage();
+    setStaffContext(page);
+    await page.elements.get('start-camera').click();
+    await flush();
+    page.runNextFrame();
+    await flush();
+    assert.match(page.elements.get('checkin-message').textContent, /point it at a ticket QR/i);
+    assert.equal(page.queuedFrames, 1);
+  });
+
+  it('continues manual entry and displays backend rejection information', async () => {
+    const page = makePage({
+      fetch: async () => ({
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: {
+            code: 'ALREADY_CHECKED_IN',
+            message: 'This ticket was already checked in at 2026-01-02T10:00:00.000Z',
+          },
+        }),
+      }),
+    });
+    page.elements.get('access-token').value = 'staff-access-token';
+    page.elements.get('event-id').value = 'event-1';
+    page.elements.get('ticket-code').value = 'manually-pasted-ticket';
+    await page.elements.get('checkin-form').submit();
+    await flush();
+    assert.match(page.elements.get('checkin-message').textContent, /already checked in/);
+    assert.match(page.elements.get('checkin-message').textContent, /2026-01-02/);
+    assert.equal(page.trackStopCount, 0);
+  });
+});

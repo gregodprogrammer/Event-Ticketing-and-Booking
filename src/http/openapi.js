@@ -37,7 +37,7 @@ export const openApiDocument = {
   openapi: '3.1.0',
   info: {
     title: 'Event Ticketing API',
-    version: '0.8.0',
+    version: '0.9.0',
     description: [
       'Create accounts, log in, create events and ticket tiers, publish them, search, book, pay with a mock card, cancel with refunds, and join timed waitlists.',
       '',
@@ -117,6 +117,40 @@ export const openApiDocument = {
           401: errors.unauthenticated,
           403: errors.forbidden,
           409: errorResponse('The email is already registered.', ['EMAIL_TAKEN']),
+          500: errors.internal,
+        },
+      },
+    },
+    '/api/staff/{staffId}/events/{eventId}': {
+      post: {
+        tags: ['Staff'],
+        summary: 'Assign Staff to an event',
+        description: 'Requires an authenticated, active Organizer. The Organizer can assign only an active Staff account they created to an event they own.',
+        operationId: 'assignStaffToEvent',
+        security: asOrganizer,
+        parameters: [
+          {
+            name: 'staffId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+          {
+            name: 'eventId',
+            in: 'path',
+            required: true,
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          201: {
+            description: 'Staff successfully assigned to the event.',
+            ...json(ref('StaffEventAssignment')),
+          },
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+          404: errorResponse('Staff account or event was not found.', ['NOT_FOUND']),
+          409: errorResponse('Staff is already assigned to this event.', ['ASSIGNMENT_EXISTS']),
           500: errors.internal,
         },
       },
@@ -324,6 +358,79 @@ export const openApiDocument = {
         },
       },
     },
+    '/api/bookings/{reference}/ticket': {
+        get: {
+          tags: ['Bookings'],
+          summary: 'Retrieve a signed ticket',
+          description: 'Requires the booking owner and Attendee role. Usable tickets are returned only for paid bookings. The signing secret is never returned or accepted from the browser.',
+          operationId: 'getTicket',
+          security: asAttendee,
+          parameters: [referenceParam],
+          responses: {
+            200: {
+              description: 'The stable signed ticket code and a backend-rendered PNG QR image.',
+              ...json({
+                type: 'object',
+                required: ['reference', 'eventId', 'quantity', 'status', 'ticketCode', 'qrDataUrl'],
+                properties: {
+                  reference: { type: 'string' },
+                  eventId: { type: 'string' },
+                  eventTitle: { type: 'string' },
+                  quantity: { type: 'integer' },
+                  status: { type: 'string', enum: ['paid'] },
+                  paidAt: { type: 'string' },
+                  ticketCode: { type: 'string' },
+                  qrDataUrl: { type: 'string', format: 'data-url' },
+                },
+              }),
+            },
+            401: errors.unauthenticated,
+            403: errors.forbidden,
+            404: errors.notFound,
+            409: errorResponse('The booking is not paid.', ['INVALID_STATE']),
+          },
+        },
+    },
+    '/api/checkin': {
+        post: {
+          tags: ['Staff'],
+          summary: 'Check in a ticket',
+          description: 'Requires an active Staff account assigned to the supplied event.',
+          operationId: 'checkIn',
+          security: [{ BearerAuth: [] }],
+          requestBody: {
+            required: true,
+            ...json({
+              type: 'object',
+              required: ['ticketCode', 'eventId'],
+              properties: {
+                ticketCode: { type: 'string', description: 'Signed ticket code from the attendee ticket page.' },
+                eventId: { type: 'string' },
+              },
+            }),
+          },
+          responses: {
+            200: {
+              description: 'The booking was admitted.',
+              ...json({
+                type: 'object',
+                properties: {
+                  status: { const: 'checked_in' },
+                  reference: { type: 'string' },
+                  eventId: { type: 'string' },
+                  checkedInAt: { type: 'string' },
+                  checkedInBy: { type: 'string' },
+                },
+              }),
+            },
+            400: errorResponse('The ticket code is malformed or forged.', ['INVALID_TICKET', 'VALIDATION']),
+            401: errors.unauthenticated,
+            403: errors.forbidden,
+            429: errorResponse('Too many check-in attempts.', ['RATE_LIMITED']),
+            409: errorResponse('The ticket cannot be admitted.', ['WRONG_EVENT', 'ALREADY_CHECKED_IN', 'INVALID_STATE']),
+          },
+        },
+    },
     '/api/bookings/{reference}/cancel': {
       post: {
         tags: ['Bookings'],
@@ -528,6 +635,15 @@ export const openApiDocument = {
           role: { const: 'staff' },
           status: { const: 'pending' },
           createdAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      StaffEventAssignment: {
+        type: 'object',
+        required: ['staffUserId', 'eventId', 'assignedAt'],
+        properties: {
+          staffUserId: { type: 'string' },
+          eventId: { type: 'string' },
+          assignedAt: { type: 'string', format: 'date-time' },
         },
       },
       Error: {

@@ -16,5 +16,9 @@
     "seed": "node --disable-warning=ExperimentalWarning scripts/seed.js",
     "create:organizer": "node --disable-warning=ExperimentalWarning scripts/create-organizer.js",
     "oversell": "node --disable-warning=ExperimentalWarning scripts/oversell-demo.js"
+  },
+  "dependencies": {
+    "jsqr": "^1.4.0",
+    "qrcode": "^1.5.4"
   }
 }

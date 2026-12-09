@@ -16,6 +16,26 @@ export const ACCESS_TOKEN_SECRET =
     ? configuredAccessTokenSecret
     : 'local-development-only-access-token-secret';
 
+const configuredTicketTokenSecret = process.env.TICKET_TOKEN_SECRET;
+if (
+  process.env.NODE_ENV === 'production' &&
+  (
+    typeof configuredTicketTokenSecret !== 'string' ||
+    configuredTicketTokenSecret.trim() === '' ||
+    configuredTicketTokenSecret.length < 32
+  )
+) {
+  throw new Error('TICKET_TOKEN_SECRET must be configured with at least 32 characters in production');
+}
+export const TICKET_TOKEN_SECRET =
+  typeof configuredTicketTokenSecret === 'string' && configuredTicketTokenSecret.trim() !== ''
+    ? configuredTicketTokenSecret
+    : 'local-development-only-ticket-token-secret';
+
+if (ACCESS_TOKEN_SECRET === TICKET_TOKEN_SECRET) {
+  throw new Error('ACCESS_TOKEN_SECRET and TICKET_TOKEN_SECRET must be different');
+}
+
 const portValue = process.env.PORT;
 export const PORT = portValue === undefined || portValue === '' ? 3000 : Number(portValue);
 
@@ -46,3 +66,17 @@ export const WAITLIST_OFFER_DURATION_MS = positiveDuration(
   10 * 60 * 1000,
 );
 export const MAINTENANCE_INTERVAL_MS = positiveDuration('MAINTENANCE_INTERVAL_MS', 30 * 1000);
+
+function positiveInteger(name, fallback) {
+  const value = process.env[name];
+  if (value === undefined || value === '') return fallback;
+  const parsed = Number(value);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new RangeError(`${name} must be a positive integer`);
+  }
+  return parsed;
+}
+
+export const LOGIN_RATE_LIMIT = positiveInteger('LOGIN_RATE_LIMIT', 10);
+export const CHECKIN_RATE_LIMIT = positiveInteger('CHECKIN_RATE_LIMIT', 30);
+export const RATE_LIMIT_WINDOW_MS = positiveDuration('RATE_LIMIT_WINDOW_MS', 60_000);

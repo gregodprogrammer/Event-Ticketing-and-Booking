@@ -179,6 +179,8 @@ const toBooking = (row) =>
     cancelledAt: row.cancelled_at,
     operation: row.operation,
     expiredAt: row.expired_at,
+    checkedInAt: row.checked_in_at,
+    checkedInBy: row.checked_in_by,
   });
 
 const toRefund = (row) =>
@@ -780,6 +782,14 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
         booking.reference,
       );
       return findBooking(booking.reference);
+    },
+    async checkInBooking(reference, eventId, staffUserId, checkedInAt) {
+      const changed = db.prepare(
+        `UPDATE bookings
+         SET status = 'checked_in', checked_in_at = ?, checked_in_by = ?
+         WHERE reference = ? AND event_id = ? AND status = 'paid'`,
+      ).run(checkedInAt, staffUserId, reference, eventId).changes;
+      return { updated: changed === 1 };
     },
     async claimPayment(reference) {
       return sql.claimPayment.run(reference).changes === 1;

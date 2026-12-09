@@ -71,7 +71,9 @@ CREATE TABLE IF NOT EXISTS bookings (
   paid_at       TEXT,
   cancelled_at  TEXT,
   operation     TEXT CHECK (operation IN ('paying', 'refunding')),
-  expired_at    TEXT
+  expired_at    TEXT,
+  checked_in_at TEXT,
+  checked_in_by TEXT REFERENCES users (id)
 );
 
 CREATE TABLE IF NOT EXISTS refund_records (

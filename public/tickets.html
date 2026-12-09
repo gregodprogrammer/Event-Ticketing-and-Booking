@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My ticket</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <main>
+    <h1>My ticket</h1>
+    <form id="ticket-form">
+      <label for="reference">Booking reference</label>
+      <input id="reference" name="reference" required autocomplete="off">
+      <label for="token">Access token</label>
+      <input id="token" name="token" required autocomplete="off">
+      <button type="submit">Load ticket</button>
+    </form>
+    <section id="ticket" hidden>
+      <h2 id="event-title"></h2>
+      <p>Reference: <strong id="reference-output"></strong></p>
+      <p>Quantity: <strong id="quantity-output"></strong></p>
+      <img id="qr-image" alt="Signed ticket QR code">
+      <details><summary>Signed ticket code</summary><code id="ticket-code"></code></details>
+    </section>
+    <p id="ticket-message" role="alert"></p>
+  </main>
+  <script src="/js/qr.js"></script>
+  <script src="/js/tickets.js"></script>
+</body>
+</html>

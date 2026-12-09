@@ -22,7 +22,7 @@ function searchCriteria(query) {
 
 export function registerApiRoutes(
   router,
-  { authService, authGuards, eventService, bookingService, staffService, waitlistService },
+  { authService, authGuards, eventService, bookingService, staffService, waitlistService, checkinService },
 ) {
   const { requireRole, withOptionalUser } = authGuards;
   router.get('/openapi.json', () => ({ status: 200, body: openApiDocument }));
@@ -47,6 +47,27 @@ export function registerApiRoutes(
     requireRole(['organizer'], async ({ body, user }) => ({
       status: 201,
       body: await staffService.createStaff(user.id, body),
+    })),
+  );
+  router.post(
+    '/api/staff/:staffId/invitation',
+    requireRole(['organizer'], async ({ params, user }) => ({
+      status: 200,
+      body: await staffService.renewStaffInvitation(
+        user.id,
+        params.staffId,
+      ),
+    })),
+  );
+  router.post(
+    '/api/staff/:staffId/events/:eventId',
+    requireRole(['organizer'], async ({ params, user }) => ({
+      status: 201,
+      body: await staffService.assignStaffToEvent(
+        user.id,
+        params.staffId,
+        params.eventId,
+      ),
     })),
   );
 
@@ -116,6 +137,22 @@ export function registerApiRoutes(
     requireRole(['attendee'], async ({ params, body, user }) => ({
       status: 200,
       body: await bookingService.pay(user.id, params.reference, body),
+    })),
+  );
+
+  router.get(
+    '/api/bookings/:reference/ticket',
+    requireRole(['attendee'], async ({ params, user }) => ({
+      status: 200,
+      body: await bookingService.getTicket(user.id, params.reference),
+    })),
+  );
+
+  router.post(
+    '/api/checkin',
+    requireRole(['staff'], async ({ body, user }) => ({
+      status: 200,
+      body: await checkinService.checkIn(user.id, body),
     })),
   );
 

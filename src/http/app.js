@@ -5,6 +5,7 @@ import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DomainError } from '../domain/errors.js';
 import { Router } from './router.js';
+import { securityHeaders } from './securityHeaders.js';
 
 const DEFAULT_PUBLIC_DIRECTORY = fileURLToPath(new URL('../../public/', import.meta.url));
 const CONTENT_TYPES = {
@@ -34,6 +35,7 @@ const STATUS_BY_CODE = {
   NOT_FOUND: 404,
   REFUND_PENDING: 503,
   EMAIL_TAKEN: 409,
+  ASSIGNMENT_EXISTS: 409,
   ALREADY_ON_WAITLIST: 409,
   BOOKING_EXPIRED: 409,
   EVENT_STARTED: 409,
@@ -42,10 +44,17 @@ const STATUS_BY_CODE = {
   SOLD_OUT: 409,
   INVALID_STATE: 409,
   INVALID_TRANSITION: 409,
+  INVALID_TICKET: 400,
+  ALREADY_CHECKED_IN: 409,
+  WRONG_EVENT: 409,
+  RATE_LIMITED: 429,
 };
 
 function sendJson(response, status, body) {
-  response.writeHead(status, { 'content-type': 'application/json; charset=utf-8' });
+  response.writeHead(status, {
+    ...securityHeaders(),
+    'content-type': 'application/json; charset=utf-8',
+  });
   response.end(JSON.stringify(body));
 }
 
@@ -105,6 +114,7 @@ async function servePublicFile(response, pathname, publicDirectory, method) {
       return;
     }
     response.writeHead(200, {
+      ...securityHeaders(),
       'content-length': fileStats.size,
       'content-type': CONTENT_TYPES[extname(realFile).toLowerCase()] ?? 'application/octet-stream',
     });
@@ -127,7 +137,12 @@ async function servePublicFile(response, pathname, publicDirectory, method) {
   }
 }
 
-export function createAppServer({ router = new Router(), publicDirectory = DEFAULT_PUBLIC_DIRECTORY } = {}) {
+export function createAppServer({
+  router = new Router(),
+  publicDirectory = DEFAULT_PUBLIC_DIRECTORY,
+  loginRateLimiter,
+  checkinRateLimiter,
+} = {}) {
   if (!router.match('GET', '/health')) {
     router.get('/health', () => ({ status: 200, body: { status: 'ok' } }));
   }
@@ -139,6 +154,30 @@ export function createAppServer({ router = new Router(), publicDirectory = DEFAU
       const body = await readJsonBody(request);
 
       if (route) {
+        const clientIp = request.socket?.remoteAddress || 'unknown';
+        const limiter =
+          url.pathname === '/api/auth/login'
+            ? loginRateLimiter
+            : url.pathname === '/api/checkin'
+              ? checkinRateLimiter
+              : undefined;
+        if (limiter) {
+          const result = limiter.consume(clientIp);
+          if (!result.allowed) {
+            response.writeHead(429, {
+              ...securityHeaders(),
+              'content-type': 'application/json; charset=utf-8',
+              'retry-after': String(result.retryAfterSeconds),
+            });
+            response.end(JSON.stringify({
+              error: {
+                code: 'RATE_LIMITED',
+                message: 'Too many attempts. Please retry later.',
+              },
+            }));
+            return;
+          }
+        }
         const query = Object.fromEntries(url.searchParams);
         const result = await route.handler({ request, params: route.params, query, body });
         sendJson(response, result?.status ?? 200, result?.body ?? result ?? null);

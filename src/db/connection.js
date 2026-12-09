@@ -41,6 +41,12 @@ function migrateBookingColumns(db) {
   if (!columns.has('expired_at')) {
     db.exec('ALTER TABLE bookings ADD COLUMN expired_at TEXT');
   }
+  if (!columns.has('checked_in_at')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN checked_in_at TEXT');
+  }
+  if (!columns.has('checked_in_by')) {
+    db.exec('ALTER TABLE bookings ADD COLUMN checked_in_by TEXT REFERENCES users (id)');
+  }
 }
 
 function initializeDatabase(db) {

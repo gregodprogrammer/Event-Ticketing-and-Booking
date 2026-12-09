@@ -200,6 +200,52 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         assert.equal(storedStaff.passwordHash, null);
       });
 
+      it('allows an Organizer to renew an existing pending Staff invitation', async () => {
+        const created = await call('POST', '/api/staff', {
+          user: ORGANIZER,
+          body: { name: 'Renewal Staff', email: 'renewal@example.test' },
+        });
+
+        const renewed = await call(
+          'POST',
+          `/api/staff/${created.body.staff.id}/invitation`,
+          { user: ORGANIZER },
+        );
+
+        assert.equal(renewed.status, 200);
+        assert.equal(renewed.body.staff.id, created.body.staff.id);
+        assert.notEqual(
+          renewed.body.invitationToken,
+          created.body.invitationToken,
+        );
+        assert.equal(renewed.body.staff.status, 'pending');
+      });
+
+      it('requires authentication to renew a Staff invitation', async () => {
+        assertError(
+          await call('POST', '/api/staff/unknown-staff/invitation'),
+          401,
+          'UNAUTHENTICATED',
+        );
+      });
+
+      it('prevents another Organizer from renewing a Staff invitation', async () => {
+        const created = await call('POST', '/api/staff', {
+          user: ORGANIZER,
+          body: { name: 'Protected Staff', email: 'protected@example.test' },
+        });
+
+        assertError(
+          await call(
+            'POST',
+            `/api/staff/${created.body.staff.id}/invitation`,
+            { user: OTHER_ORGANIZER },
+          ),
+          403,
+          'FORBIDDEN',
+        );
+      });
+
       it('rejects a disabled Organizer', async () => {
         await repository.createUser({
           id: 'disabled-staff-organizer',
@@ -663,6 +709,180 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         const { tier } = await publishedEventWithTier();
         const booking = (await book(ADA, tier.id, 1)).body;
         assertError(await call('POST', `/api/bookings/${booking.reference}/cancel`, { user: BAYO }), 403, 'FORBIDDEN');
+      });
+    });
+
+    async function provisionActiveStaff(organizerId, email) {
+      const provisioned = await call('POST', '/api/staff', {
+        user: organizerId,
+        body: { name: 'Integration Test Staff', email },
+      });
+      assert.equal(provisioned.status, 201);
+
+      const activated = await call('POST', '/api/auth/activate', {
+        body: {
+          invitationToken: provisioned.body.invitationToken,
+          password: 'valid staff activation password',
+        },
+      });
+      assert.equal(activated.status, 200);
+      return provisioned.body.staff.id;
+    }
+
+    describe('assign Staff to an event', () => {
+      it('requires authentication', async () => {
+        assertError(
+          await call('POST', '/api/staff/unknown-staff/events/unknown-event'),
+          401,
+          'UNAUTHENTICATED',
+        );
+      });
+
+      it('rejects Attendees and Staff', async () => {
+        const path = '/api/staff/unknown-staff/events/unknown-event';
+
+        assertError(await call('POST', path, { user: ADA }), 403, 'FORBIDDEN');
+        assertError(
+          await call('POST', path, {
+            user: { id: 'assignment-existing-staff', role: 'staff' },
+          }),
+          403,
+          'FORBIDDEN',
+        );
+      });
+
+      it('assigns active Staff created by the Organizer to the Organizer’s own event', async () => {
+        const event = await createEvent();
+        const staffId = await provisionActiveStaff(
+          ORGANIZER,
+          'assignment-success@example.test',
+        );
+
+        const result = await call(
+          'POST',
+          `/api/staff/${staffId}/events/${event.id}`,
+          { user: ORGANIZER },
+        );
+
+        assert.equal(result.status, 201);
+        assert.deepEqual(Object.keys(result.body).sort(), [
+          'assignedAt',
+          'eventId',
+          'staffUserId',
+        ]);
+        assert.equal(result.body.staffUserId, staffId);
+        assert.equal(result.body.eventId, event.id);
+        assert.ok(Number.isFinite(Date.parse(result.body.assignedAt)));
+      });
+
+      it('rejects Staff whose account is still pending', async () => {
+        const event = await createEvent();
+        const provisioned = await call('POST', '/api/staff', {
+          user: ORGANIZER,
+          body: {
+            name: 'Pending Integration Staff',
+            email: 'assignment-pending@example.test',
+          },
+        });
+        assert.equal(provisioned.status, 201);
+
+        assertError(
+          await call(
+            'POST',
+            `/api/staff/${provisioned.body.staff.id}/events/${event.id}`,
+            { user: ORGANIZER },
+          ),
+          409,
+          'INVALID_STATE',
+        );
+      });
+
+      it('prevents an Organizer assigning Staff created by another Organizer', async () => {
+        const event = await createEvent();
+        const staffId = await provisionActiveStaff(
+          OTHER_ORGANIZER,
+          'assignment-other-creator@example.test',
+        );
+
+        assertError(
+          await call(
+            'POST',
+            `/api/staff/${staffId}/events/${event.id}`,
+            { user: ORGANIZER },
+          ),
+          403,
+          'FORBIDDEN',
+        );
+      });
+
+      it('prevents assigning Staff to another Organizer’s event', async () => {
+        const staffId = await provisionActiveStaff(
+          ORGANIZER,
+          'assignment-other-event@example.test',
+        );
+        const otherEventResult = await call('POST', '/api/events', {
+          user: OTHER_ORGANIZER,
+          body: {
+            title: 'Other Organizer Event',
+            city: 'Lagos',
+            venue: 'Test Venue',
+            startsAt: '2027-01-15T17:00:00Z',
+          },
+        });
+        assert.equal(otherEventResult.status, 201);
+
+        assertError(
+          await call(
+            'POST',
+            `/api/staff/${staffId}/events/${otherEventResult.body.id}`,
+            { user: ORGANIZER },
+          ),
+          403,
+          'FORBIDDEN',
+        );
+      });
+
+      it('rejects duplicate assignments', async () => {
+        const event = await createEvent();
+        const staffId = await provisionActiveStaff(
+          ORGANIZER,
+          'assignment-duplicate@example.test',
+        );
+        const path = `/api/staff/${staffId}/events/${event.id}`;
+
+        assert.equal((await call('POST', path, { user: ORGANIZER })).status, 201);
+        assertError(
+          await call('POST', path, { user: ORGANIZER }),
+          409,
+          'ASSIGNMENT_EXISTS',
+        );
+      });
+
+      it('returns not found for unknown Staff or event records', async () => {
+        const event = await createEvent();
+        const staffId = await provisionActiveStaff(
+          ORGANIZER,
+          'assignment-not-found@example.test',
+        );
+
+        assertError(
+          await call(
+            'POST',
+            `/api/staff/unknown-staff-id/events/${event.id}`,
+            { user: ORGANIZER },
+          ),
+          404,
+          'NOT_FOUND',
+        );
+        assertError(
+          await call(
+            'POST',
+            `/api/staff/${staffId}/events/unknown-event-id`,
+            { user: ORGANIZER },
+          ),
+          404,
+          'NOT_FOUND',
+        );
       });
     });
 
