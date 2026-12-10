@@ -665,3 +665,59 @@ Verification:
 The two remaining full-suite failures concern missing public HTML assets and are documented in the development log.
 
 Copilot assisted with implementation; ChatGPT assisted with code review; the developer independently ran the tests and reviewed the results.
+
+### Prompt 3: Build 9 implementation
+
+What I asked:
+- Implement signed ticket tokens and ticket QR retrieval, atomic staff check-in,
+  security headers and rate limiting, demo frontend assets, CI and documentation.
+
+What came back:
+- Core ticket signing, repository and service check-in support, server wiring,
+  new frontend pages, security modules, CI and focused tests.
+
+What was wrong or exposed:
+- The initial OpenAPI edit accidentally nested the `/ticket` and `/checkin`
+  operations inside the `/pay` path object, so route/documentation consistency
+  tests identified malformed path structure. The ticket and check-in paths now
+  appear as independent top-level OpenAPI paths.
+- The first Node 20.20.2 run could not exercise SQLite because `node:sqlite`
+  requires the project runtime. Independent verification used Node 22.23.5.
+
+What corrected it:
+- Repaired the OpenAPI object structure and reran route consistency tests.
+- Used the repository's Node 22 requirement for the final suite.
+
+Prevention:
+- OpenAPI's route existence and route coverage tests now include the two new
+  endpoints, and the Build 9 suite exercises forgery, duplicate, wrong-event,
+  assignment and SQLite concurrency behavior.
+
+### Prompt 4: Build 9 camera-scanning integration
+
+What I asked:
+- Add jsQR camera decoding to the existing Staff page, preserve manual entry and
+  backend admission checks, stop tracks reliably, and test the browser workflow.
+
+What came back:
+- Added jsQR alongside qrcode, a vendored browser bundle with its license,
+  camera capture and decode controls, a manual fallback, focused browser-script
+  tests, and HTTPS/localhost demo guidance.
+
+What was wrong or exposed:
+- The first test harness treated the jsQR UMD browser bundle as if evaluating
+  it returned the decoder. The bundle correctly exposes a global instead, so
+  the initial tests failed before exercising decoding.
+- Backend inspection also found that the two separate secret environment
+  variables could still be configured with the same value.
+
+What corrected it:
+- The harness now loads the bundle as a browser global and decodes pixel data
+  generated from a real QR matrix. Camera tests also mock permission, media
+  tracks, repeated frames, API success and duplicate rejection.
+- Startup now rejects identical access-token and ticket-token secret values,
+  with a regression test.
+
+Prevention:
+- The browser-flow tests verify actual QR decoding, single submission while a
+  request is pending, permission denial, manual entry and camera-track cleanup.

@@ -39,6 +39,7 @@ describe('OpenAPI document', () => {
       'POST /api/auth/login',
       'POST /api/auth/activate',
       'POST /api/staff',
+      'POST /api/staff/{staffId}/events/{eventId}',
       'POST /api/events',
       'GET /api/events',
       'GET /api/events/{id}',
@@ -48,6 +49,8 @@ describe('OpenAPI document', () => {
       'POST /api/bookings',
       'GET /api/bookings/{reference}',
       'POST /api/bookings/{reference}/pay',
+      'GET /api/bookings/{reference}/ticket',
+      'POST /api/checkin',
       'POST /api/bookings/{reference}/cancel',
       'GET /api/bookings/{reference}/refund-preview',
       'POST /api/waitlist',
@@ -86,6 +89,7 @@ describe('OpenAPI document', () => {
 
     const organizerOperations = [
       ['/api/staff', 'post'],
+      ['/api/staff/{staffId}/events/{eventId}', 'post'],
       ['/api/events', 'post'],
       ['/api/events/{id}/tiers', 'post'],
       ['/api/events/{id}/publish', 'post'],
@@ -126,7 +130,34 @@ describe('OpenAPI document', () => {
   it('documents Staff provisioning and activation request, response, and error contracts', () => {
     const provisioning = openApiDocument.paths['/api/staff'].post;
     const activation = openApiDocument.paths['/api/auth/activate'].post;
+    const assignment = openApiDocument.paths['/api/staff/{staffId}/events/{eventId}'].post;
     const schemas = openApiDocument.components.schemas;
+  assert.deepEqual(assignment.security, [{ BearerAuth: [] }]);
+  assert.match(assignment.description, /active Staff/i);
+  assert.match(assignment.description, /event they own/i);
+
+  assert.deepEqual(
+    assignment.parameters.map(({ name, in: location, required }) => ({
+      name,
+      in: location,
+      required,
+    })),
+    [
+      { name: 'staffId', in: 'path', required: true },
+      { name: 'eventId', in: 'path', required: true },
+    ],
+  );
+
+  assert.deepEqual(
+    assignment.responses[201].content['application/json'].schema,
+    { $ref: '#/components/schemas/StaffEventAssignment' },
+  );
+
+  assert.deepEqual(schemas.StaffEventAssignment.required, [
+    'staffUserId',
+    'eventId',
+    'assignedAt',
+  ]);
 
     assert.deepEqual(provisioning.security, [{ BearerAuth: [] }]);
     assert.match(provisioning.description, /active Organizer/i);
@@ -173,6 +204,13 @@ describe('OpenAPI document', () => {
     for (const [operation, expectedResponses] of [
       [provisioning, { 400: 'VALIDATION', 401: 'UNAUTHENTICATED', 403: 'FORBIDDEN', 409: 'EMAIL_TAKEN', 500: 'INTERNAL_ERROR' }],
       [activation, { 400: 'INVALID_INVITATION', 500: 'INTERNAL_ERROR' }],
+      [assignment, {
+        401: 'UNAUTHENTICATED',
+        403: 'FORBIDDEN',
+        404: 'NOT_FOUND',
+        409: 'ASSIGNMENT_EXISTS',
+        500: 'INTERNAL_ERROR',
+      }],
     ]) {
       for (const [status, code] of Object.entries(expectedResponses)) {
         assert.ok(operation.responses[status], `Expected HTTP ${status} response`);

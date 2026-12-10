@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Staff check-in</title>
+  <link rel="stylesheet" href="/css/app.css">
+</head>
+<body>
+  <main>
+    <h1>Staff check-in</h1>
+    <p>Sign in as event staff, select the event, then scan its attendee ticket QR or enter the code manually.</p>
+    <form id="checkin-form">
+      <label for="access-token">Staff access token</label>
+      <input id="access-token" required autocomplete="off">
+      <label for="event-id">Event ID</label>
+      <input id="event-id" required autocomplete="off">
+      <section aria-labelledby="camera-heading">
+        <h2 id="camera-heading">Camera scanner</h2>
+        <div class="camera-controls">
+          <button id="start-camera" type="button">Start camera</button>
+          <button id="stop-camera" type="button" disabled>Stop camera</button>
+        </div>
+        <video id="camera-preview" autoplay playsinline muted hidden></video>
+        <canvas id="qr-frame" hidden></canvas>
+      </section>
+      <fieldset>
+        <legend>Manual entry fallback</legend>
+        <label for="ticket-code">Ticket code</label>
+        <textarea id="ticket-code" rows="4" autocomplete="off"></textarea>
+        <button id="manual-checkin" type="submit">Check in entered code</button>
+      </fieldset>
+    </form>
+    <p id="checkin-message" role="status" aria-live="polite"></p>
+  </main>
+  <script src="/js/jsQR.js"></script>
+  <script src="/js/checkin.js"></script>
+</body>
+</html>

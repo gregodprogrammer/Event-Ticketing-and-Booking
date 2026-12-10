@@ -6,6 +6,8 @@ import { DomainError } from '../domain/errors.js';
 import { newId, referenceCode } from '../domain/ids.js';
 import { requireQuantity, requireText, soldOutError } from '../domain/validation.js';
 import { requireActor } from './eventService.js';
+import { createTicketToken } from '../lib/ticketToken.js';
+import QRCode from 'qrcode';
 
 function toPublicBooking(booking) {
   const { id, userId, chargeId, operation, ...visible } = booking;
@@ -15,9 +17,13 @@ function toPublicBooking(booking) {
 export function createBookingService({
   repository,
   paymentGateway,
+  ticketTokenSecret,
   now = () => new Date(),
   onSeatsFreed = async () => {},
 }) {
+  if (ticketTokenSecret !== undefined && (typeof ticketTokenSecret !== 'string' || ticketTokenSecret.trim() === '')) {
+    throw new TypeError('ticketTokenSecret must be a non-empty string');
+  }
   const paymentsInFlight = new Set();
 
   async function getOwnBooking(actorId, reference) {
@@ -142,6 +148,35 @@ export function createBookingService({
 
     async getBooking(actorId, reference) {
       return toPublicBooking(await getOwnBooking(requireActor(actorId), reference));
+    },
+
+    async getTicket(actorId, reference) {
+      if (!ticketTokenSecret) {
+        throw new DomainError('INVALID_STATE', 'Ticket signing is not configured');
+      }
+      const booking = await getOwnBooking(requireActor(actorId), reference);
+      if (booking.status !== 'paid') {
+        throw new DomainError('INVALID_STATE', 'A usable ticket is available only for paid bookings');
+      }
+      const issuedAtSource = booking.paidAt ?? booking.createdAt;
+      const issuedAtSeconds = Math.floor(new Date(issuedAtSource).getTime() / 1000);
+      const ticketCode = createTicketToken(booking.reference, issuedAtSeconds, ticketTokenSecret);
+      const qrDataUrl = await QRCode.toDataURL(ticketCode, {
+        errorCorrectionLevel: 'M',
+        margin: 2,
+        width: 320,
+      });
+      const event = await repository.findEvent(booking.eventId);
+      return {
+        reference: booking.reference,
+        eventId: booking.eventId,
+        eventTitle: event?.title,
+        quantity: booking.quantity,
+        status: booking.status,
+        paidAt: booking.paidAt,
+        ticketCode,
+        qrDataUrl,
+      };
     },
 
     async pay(actorId, reference, input) {

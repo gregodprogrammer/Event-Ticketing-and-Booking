@@ -112,10 +112,92 @@ export function createStaffService({ repository } = {}) {
       };
     },
 
+    async renewStaffInvitation(organizerId, staffUserId) {
+      const organizer = await requireActiveOrganizer(organizerId);
+      const staff = await repository.findUserById(staffUserId);
+
+      if (!staff) {
+        throw new DomainError('NOT_FOUND', 'Staff account was not found');
+      }
+
+      if (staff.role !== 'staff') {
+        throw new DomainError('FORBIDDEN', 'The specified user is not Staff');
+      }
+
+      if (staff.createdByOrganizerId !== organizer.id) {
+        throw new DomainError(
+          'FORBIDDEN',
+          'You can only renew invitations for Staff accounts you created',
+        );
+      }
+
+      if (staff.status !== 'pending') {
+        throw new DomainError(
+          'INVALID_STATE',
+          'Only pending Staff accounts can receive a renewed invitation',
+        );
+      }
+
+      const token = randomBytes(32).toString('base64url');
+      const tokenHash = createHash('sha256').update(token).digest('hex');
+
+      const createdAt = new Date();
+      const expiresAt = new Date(
+        createdAt.getTime() + INVITATION_LIFETIME_MS,
+      ).toISOString();
+
+      const invitation = await repository.createStaffInvitation({
+        id: newId(),
+        staffUserId: staff.id,
+        tokenHash,
+        expiresAt,
+        createdAt: createdAt.toISOString(),
+      });
+
+      return {
+        staff: toSafeStaff(staff),
+        invitationToken: token,
+        expiresAt: invitation.expiresAt,
+      };
+    },
+
+
     async listStaff(organizerId) {
       const organizer = await requireActiveOrganizer(organizerId);
       const staff = await repository.listStaffByCreator(organizer.id);
       return staff.map(toSafeStaff);
     },
+    async assignStaffToEvent(organizerId, staffUserId, eventId) {
+      const organizer = await requireActiveOrganizer(organizerId);
+
+      const staff = await repository.findUserById(staffUserId);
+      if (!staff) {
+        throw new DomainError('NOT_FOUND', 'Staff account was not found');
+      }
+      if (staff.role !== 'staff') {
+        throw new DomainError('FORBIDDEN', 'The specified user is not Staff');
+      }
+      if (staff.status !== 'active') {
+        throw new DomainError('INVALID_STATE', 'Staff account must be active before assignment');
+      }
+      if (staff.createdByOrganizerId !== organizer.id) {
+        throw new DomainError('FORBIDDEN', 'You can only assign Staff accounts you created');
+      }
+
+      const event = await repository.findEvent(eventId);
+      if (!event) {
+        throw new DomainError('NOT_FOUND', 'Event was not found');
+      }
+      if (event.organizerId !== organizer.id) {
+        throw new DomainError('FORBIDDEN', 'You can only assign Staff to your own events');
+      }
+
+      return repository.assignStaffToEvent({
+        staffUserId: staff.id,
+        eventId: event.id,
+        assignedAt: new Date().toISOString(),
+      });
+    },
+
   };
 }
