@@ -183,6 +183,75 @@ const toBooking = (row) =>
     checkedInBy: row.checked_in_by,
   });
 
+// Build 10: the one SELECT every booking dashboard uses. Events and tiers are
+// joined so the response can show names instead of ids, and the attendee user
+// is LEFT joined because old placeholder users may have no name or email.
+const BOOKING_LIST_SELECT = `
+  SELECT bookings.reference      AS reference,
+         bookings.status         AS status,
+         bookings.quantity       AS quantity,
+         bookings.amount_cents   AS amount_cents,
+         bookings.created_at     AS created_at,
+         bookings.paid_at        AS paid_at,
+         bookings.cancelled_at   AS cancelled_at,
+         bookings.expired_at     AS expired_at,
+         bookings.checked_in_at  AS checked_in_at,
+         bookings.event_id       AS event_id,
+         events.title            AS event_title,
+         events.starts_at        AS event_starts_at,
+         events.organizer_id     AS organizer_id,
+         bookings.tier_id        AS tier_id,
+         ticket_tiers.name       AS tier_name,
+         bookings.user_id        AS attendee_id,
+         users.name              AS attendee_name,
+         users.email             AS attendee_email
+    FROM bookings
+    JOIN events ON events.id = bookings.event_id
+    JOIN ticket_tiers ON ticket_tiers.id = bookings.tier_id
+    LEFT JOIN users ON users.id = bookings.user_id`;
+
+// Whitelisted sort columns. A query string can never name a column itself.
+const BOOKING_SORT_COLUMNS = Object.freeze({
+  createdAt: 'bookings.created_at',
+  paidAt: 'bookings.paid_at',
+  amountCents: 'bookings.amount_cents',
+});
+
+const toBookingListRow = (row) =>
+  row && {
+    reference: row.reference,
+    status: row.status,
+    quantity: row.quantity,
+    amountCents: row.amount_cents,
+    createdAt: row.created_at,
+    paidAt: row.paid_at,
+    cancelledAt: row.cancelled_at,
+    expiredAt: row.expired_at,
+    checkedInAt: row.checked_in_at,
+    eventId: row.event_id,
+    eventTitle: row.event_title,
+    eventStartsAt: row.event_starts_at,
+    organizerId: row.organizer_id,
+    tierId: row.tier_id,
+    tierName: row.tier_name,
+    attendeeId: row.attendee_id,
+    attendeeName: row.attendee_name,
+    attendeeEmail: row.attendee_email,
+  };
+
+// A prefix search has to be able to use the index on bookings.reference. LIKE
+// cannot: SQLite only applies its LIKE index optimisation when
+// case_sensitive_like is ON, which is not the default, so LIKE would scan the
+// table. GLOB compares with BINARY collation, so a literal prefix becomes a
+// range search on the index. GLOB is also case-sensitive, which matches the
+// domain layer: booking references are generated in upper case and the parser
+// upper-cases the query. The parser only lets letters and digits through, but
+// the metacharacters are neutralised here so a future caller cannot widen the
+// pattern into a wildcard match.
+function globPrefixPattern(value) {
+  return `${value.replace(/[*?[\]]/g, (character) => `[${character}]`)}*`;
+}
+
 const toRefund = (row) =>
   row &&
   withoutNulls({
@@ -473,6 +542,80 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
     );
     return findBooking(booking.reference);
   };
+
+  // Builds a fully parameterised booking-list query. Scope (the authenticated
+  // caller's own id) and filters are always SQL conditions, so an organizer's
+  // rows are limited by events.organizer_id in the database itself.
+  function bookingListStatement(scope, query) {
+    const conditions = [];
+    const parameters = [];
+
+    if (scope.userId !== undefined) {
+      conditions.push('bookings.user_id = ?');
+      parameters.push(scope.userId);
+    }
+    if (scope.organizerId !== undefined) {
+      conditions.push('events.organizer_id = ?');
+      parameters.push(scope.organizerId);
+    }
+    if (scope.eventId !== undefined) {
+      conditions.push('bookings.event_id = ?');
+      parameters.push(scope.eventId);
+    }
+
+    const { filters = {} } = query;
+    if (filters.status !== undefined) {
+      conditions.push('bookings.status = ?');
+      parameters.push(filters.status);
+    }
+    if (filters.eventId !== undefined) {
+      conditions.push('bookings.event_id = ?');
+      parameters.push(filters.eventId);
+    }
+    if (filters.organizerId !== undefined) {
+      conditions.push('events.organizer_id = ?');
+      parameters.push(filters.organizerId);
+    }
+    if (filters.attendeeId !== undefined) {
+      conditions.push('bookings.user_id = ?');
+      parameters.push(filters.attendeeId);
+    }
+    if (filters.from !== undefined) {
+      conditions.push('bookings.created_at >= ?');
+      parameters.push(filters.from);
+    }
+    if (filters.to !== undefined) {
+      conditions.push('bookings.created_at <= ?');
+      parameters.push(filters.to);
+    }
+    if (filters.referencePrefix !== undefined) {
+      // Index-friendly prefix search: `bookings.reference GLOB 'ABCD*'`.
+      conditions.push('bookings.reference GLOB ?');
+      parameters.push(globPrefixPattern(filters.referencePrefix));
+    }
+
+    // Object.hasOwn, not a plain lookup: a key such as constructor or toString
+    // exists on the prototype chain, and interpolating it would put a function
+    // into the SQL. Only own, whitelisted keys may name a column.
+    const orderColumn = Object.hasOwn(BOOKING_SORT_COLUMNS, query.sort)
+      ? BOOKING_SORT_COLUMNS[query.sort]
+      : BOOKING_SORT_COLUMNS.createdAt;
+    const direction = query.order === 'asc' ? 'ASC' : 'DESC';
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    return {
+      statement: `${BOOKING_LIST_SELECT}
+        ${where}
+        ORDER BY (${orderColumn} IS NULL) ASC, ${orderColumn} ${direction}, bookings.reference ASC
+        LIMIT ? OFFSET ?`,
+      parameters: [...parameters, query.limit, query.offset],
+    };
+  }
+
+  function listBookings(scope, query) {
+    const { statement, parameters } = bookingListStatement(scope, query);
+    return db.prepare(statement).all(...parameters).map(toBookingListRow);
+  }
 
   return {
     async createUser(user) {
@@ -770,6 +913,20 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
     },
     async findBookingByReference(reference) {
       return findBooking(reference);
+    },
+    // Build 10 dashboard reads. Each returns at most `query.limit` rows, so the
+    // service can detect a further page without a second COUNT query.
+    async listBookingsForUser(userId, query) {
+      return listBookings({ userId }, query);
+    },
+    async listBookingsForOrganizer(organizerId, query) {
+      return listBookings({ organizerId }, query);
+    },
+    async listBookingsForOrganizerEvent(organizerId, eventId, query) {
+      return listBookings({ organizerId, eventId }, query);
+    },
+    async listBookingsForAdmin(query) {
+      return listBookings({}, query);
     },
     async updateBooking(booking) {
       sql.updateBooking.run(

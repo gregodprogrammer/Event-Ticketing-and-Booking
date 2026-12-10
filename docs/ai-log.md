@@ -721,3 +721,44 @@ What corrected it:
 Prevention:
 - The browser-flow tests verify actual QR decoding, single submission while a
   request is pending, permission denial, manual entry and camera-track cleanup.
+
+### Prompt 5: Build 10 booking dashboards and the admin role
+
+What I asked:
+- Inspect the Build 9 backend, then add attendee, organizer and admin booking
+  dashboards. Verify whether an admin role exists instead of assuming it does.
+  Keep the roles consistent across guards, tokens, schema and OpenAPI; keep
+  ownership in the database query; paginate with `page`/`pageSize`; test a
+  migration from an existing Build 9 database.
+
+What came back:
+- A verified inspection report (no admin role existed, and no repository could
+  list bookings), then a read-only `bookingQueryService`, a pure
+  `bookingQuery` rule module, matching methods in both repositories, additive
+  indexes, a transactional users-table rebuild for the admin role, an
+  environment-gated `create:admin` script, OpenAPI and documentation updates,
+  and three new test suites covering both repositories.
+
+What was wrong or exposed:
+- The first organizer-route edit reported success but did not change the file;
+  a smoke request caught the 404 before any test was written.
+- The new dashboard tests expected a checked-in booking to still match
+  `status=paid`; the seed had correctly moved it to `checked_in`.
+- Two existing tests broke: the service constructor rejected the minimal
+  repository stub used by the HTTP error test, and the admin migration rebuilt a
+  malformed legacy `users` table that the organizer-provisioning test relied on
+  failing. Both were fixed by matching the existing codebase behaviour instead of
+  tightening it in passing.
+
+What corrected it:
+- Every new route was smoke-tested against both repositories before the test
+  suites were written. The two regressions were fixed by removing an eager
+  constructor check and by requiring a real users-table shape before rebuilding.
+
+Prevention:
+- `test/bookingDashboards.test.js` runs the whole dashboard surface twice, once
+  per repository, so memory and SQLite cannot drift.
+- `test/adminRole.test.js` builds a genuine Build 9 schema, proves it rejects an
+  admin insert, then proves the migration preserves rows, order and foreign keys.
+- `test/openapi.test.js` fails if a documented route has no route or a route is
+  undocumented, which would have caught the missing organizer routes.

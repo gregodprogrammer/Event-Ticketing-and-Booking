@@ -17,6 +17,7 @@ You will build a full-stack ticketing platform over nine weekly Build sessions, 
 | **Organizer** | Create, edit and publish events and ticket tiers. See bookings for their own events only. |
 | **Attendee** | Browse and search events, book tickets, pay (mock payment), cancel and get a refund, join waitlists, see their own tickets. |
 | **Staff** | Scan tickets at the door for events they are assigned to. Nothing else. |
+| **Admin** | Read platform-wide bookings with filters and pagination. Provisioned out of band; no request can grant the role. |
 
 The finished project has a website (HTML, CSS, JavaScript), a JavaScript API, and a database. Payments are simulated: no real money moves.
 
@@ -131,7 +132,7 @@ Follow the "Done when" list in [docs/build-1.md](docs/build-1.md). Work on a bra
 ## Documents
 
 - [docs/milestones.md](docs/milestones.md): the nine Builds at a glance, with a glossary.
-- [docs/build-1.md](docs/build-1.md) to [docs/build-9.md](docs/build-9.md): one file per Build, with its deliverables and its user stories with acceptance criteria.
+- [docs/build-1.md](docs/build-1.md) to [docs/build-10.md](docs/build-10.md): one file per Build, with its deliverables and its user stories with acceptance criteria.
 - [docs/user-stories.md](docs/user-stories.md): the product backlog and the definition of done.
 
 ## Rules of the road

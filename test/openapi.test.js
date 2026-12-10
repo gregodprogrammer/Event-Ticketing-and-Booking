@@ -15,8 +15,10 @@ describe('OpenAPI document', () => {
     }),
     eventService: {},
     bookingService: {},
+    bookingQueryService: {},
     staffService: {},
     waitlistService: {},
+    checkinService: {},
   });
   router.get('/health', () => {});
 
@@ -46,6 +48,10 @@ describe('OpenAPI document', () => {
       'POST /api/events/{id}/tiers',
       'POST /api/events/{id}/publish',
       'POST /api/events/{id}/unpublish',
+      'GET /api/bookings',
+      'GET /api/organizer/bookings',
+      'GET /api/organizer/events/{eventId}/bookings',
+      'GET /api/admin/bookings',
       'POST /api/bookings',
       'GET /api/bookings/{reference}',
       'POST /api/bookings/{reference}/pay',
@@ -94,6 +100,8 @@ describe('OpenAPI document', () => {
       ['/api/events/{id}/tiers', 'post'],
       ['/api/events/{id}/publish', 'post'],
       ['/api/events/{id}/unpublish', 'post'],
+      ['/api/organizer/bookings', 'get'],
+      ['/api/organizer/events/{eventId}/bookings', 'get'],
     ];
     for (const [path, method] of organizerOperations) {
       const operation = openApiDocument.paths[path][method];
@@ -103,6 +111,7 @@ describe('OpenAPI document', () => {
     }
 
     const attendeeOperations = [
+      ['/api/bookings', 'get'],
       ['/api/bookings', 'post'],
       ['/api/bookings/{reference}', 'get'],
       ['/api/bookings/{reference}/pay', 'post'],
@@ -120,11 +129,77 @@ describe('OpenAPI document', () => {
       assert.ok(operation.responses[403]);
     }
 
+    const adminOperations = [['/api/admin/bookings', 'get']];
+    for (const [path, method] of adminOperations) {
+      const operation = openApiDocument.paths[path][method];
+      assert.deepEqual(operation.security, [{ BearerAuth: [] }]);
+      assert.ok(operation.responses[401]);
+      assert.ok(operation.responses[403]);
+    }
+
+    assert.deepEqual(
+      openApiDocument.components.schemas.AuthResponse.properties.user.properties.role.enum,
+      ['attendee', 'organizer', 'staff', 'admin'],
+    );
+
     const eventDetails = openApiDocument.paths['/api/events/{id}'].get;
     assert.deepEqual(eventDetails.security, [{}, { BearerAuth: [] }]);
     assert.ok(eventDetails.responses[401]);
     assert.match(eventDetails.description, /published.*public/i);
     assert.match(eventDetails.description, /own draft/i);
+  });
+
+  it('documents the booking dashboards and their pagination contract', () => {
+    const parameterMap = (operation) =>
+      new Map(operation.parameters.map((parameter) => [parameter.name, parameter]));
+
+    const attendee = openApiDocument.paths['/api/bookings'].get;
+    const attendeeParameters = parameterMap(attendee);
+    assert.equal(attendeeParameters.get('page').schema.default, 1);
+    assert.equal(attendeeParameters.get('pageSize').schema.default, 20);
+    assert.equal(attendeeParameters.get('pageSize').schema.maximum, 100);
+    assert.deepEqual(attendeeParameters.get('sort').schema.enum, [
+      'createdAt',
+      'paidAt',
+      'amountCents',
+    ]);
+    assert.deepEqual(attendeeParameters.get('status').schema.enum, [
+      'pending',
+      'paid',
+      'cancelled',
+      'refunded',
+      'checked_in',
+    ]);
+    // An attendee can never choose the organizer scope.
+    assert.equal(attendeeParameters.has('organizerId'), false);
+    assert.equal(attendeeParameters.has('attendeeId'), false);
+
+    const organizer = openApiDocument.paths['/api/organizer/bookings'].get;
+    assert.equal(parameterMap(organizer).has('organizerId'), false);
+
+    const organizerEvent = openApiDocument.paths['/api/organizer/events/{eventId}/bookings'].get;
+    assert.deepEqual(
+      organizerEvent.parameters
+        .filter((parameter) => parameter.in === 'path')
+        .map((parameter) => parameter.name),
+      ['eventId'],
+    );
+
+    const admin = openApiDocument.paths['/api/admin/bookings'].get;
+    const adminParameters = parameterMap(admin);
+    for (const name of ['status', 'eventId', 'organizerId', 'attendeeId', 'from', 'to', 'q']) {
+      assert.ok(adminParameters.has(name), `admin bookings should document ${name}`);
+    }
+
+    const list = openApiDocument.components.schemas.BookingList;
+    assert.deepEqual(list.required, ['bookings', 'page', 'pageSize', 'hasMore']);
+    assert.deepEqual(list.properties.bookings.items, {
+      $ref: '#/components/schemas/BookingSummary',
+    });
+    const summary = openApiDocument.components.schemas.BookingSummary;
+    for (const forbidden of ['id', 'chargeId', 'operation', 'userId', 'organizerId']) {
+      assert.equal(forbidden in summary.properties, false);
+    }
   });
 
   it('documents Staff provisioning and activation request, response, and error contracts', () => {

@@ -126,8 +126,10 @@ describe('development Organizer provisioning script', () => {
   });
 
   it('closes the opened database once if repository construction fails', async () => {
+    // events is left untouched by the schema (it has no index of its own), so it
+    // opens cleanly and the repository's prepared statements fail afterwards.
     const malformed = new DatabaseSync(databasePath);
-    malformed.exec('CREATE TABLE users (id TEXT PRIMARY KEY)');
+    malformed.exec('CREATE TABLE events (id TEXT PRIMARY KEY)');
     malformed.close();
 
     let openedDatabase;

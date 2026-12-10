@@ -6,6 +6,7 @@
 // Records are copied in and out, so a caller can never change stored data by
 // editing an object it was handed. That is how a real database behaves too.
 
+import { matchesBookingFilters, sortBookingRows } from '../domain/bookingQuery.js';
 import { DomainError } from '../domain/errors.js';
 import { newId } from '../domain/ids.js';
 
@@ -121,6 +122,47 @@ export function createMemoryRepository() {
         createdAt: new Date().toISOString(),
       });
     }
+  }
+
+  // Build 10: the same enriched booking rows SQLite builds with its joins.
+  function bookingListRows() {
+    return [...bookings.values()].map((booking) => {
+      const event = events.get(booking.eventId);
+      const tier = tiers.get(booking.tierId);
+      const attendee = users.get(booking.userId);
+      return {
+        reference: booking.reference,
+        status: booking.status,
+        quantity: booking.quantity,
+        amountCents: booking.amountCents,
+        createdAt: booking.createdAt,
+        paidAt: booking.paidAt ?? null,
+        cancelledAt: booking.cancelledAt ?? null,
+        expiredAt: booking.expiredAt ?? null,
+        checkedInAt: booking.checkedInAt ?? null,
+        eventId: booking.eventId,
+        eventTitle: event?.title ?? null,
+        eventStartsAt: event?.startsAt ?? null,
+        organizerId: event?.organizerId ?? null,
+        tierId: booking.tierId,
+        tierName: tier?.name ?? null,
+        attendeeId: booking.userId,
+        attendeeName: attendee?.name ?? null,
+        attendeeEmail: attendee?.email ?? null,
+      };
+    });
+  }
+
+  function listBookings(scope, query) {
+    const rows = bookingListRows().filter((row) => {
+      if (scope.userId !== undefined && row.attendeeId !== scope.userId) return false;
+      if (scope.organizerId !== undefined && row.organizerId !== scope.organizerId) return false;
+      if (scope.eventId !== undefined && row.eventId !== scope.eventId) return false;
+      return matchesBookingFilters(row, query.filters);
+    });
+    return sortBookingRows(rows, query.sort, query.order)
+      .slice(query.offset, query.offset + query.limit)
+      .map(copy);
   }
 
   return {
@@ -418,6 +460,19 @@ export function createMemoryRepository() {
     },
     async findBookingByReference(reference) {
       return copy(bookings.get(reference));
+    },
+    // Build 10 dashboard reads, with the same contract as sqlite.js.
+    async listBookingsForUser(userId, query) {
+      return listBookings({ userId }, query);
+    },
+    async listBookingsForOrganizer(organizerId, query) {
+      return listBookings({ organizerId }, query);
+    },
+    async listBookingsForOrganizerEvent(organizerId, eventId, query) {
+      return listBookings({ organizerId, eventId }, query);
+    },
+    async listBookingsForAdmin(query) {
+      return listBookings({}, query);
     },
     async checkInBooking(reference, eventId, staffUserId, checkedInAt) {
       const booking = bookings.get(reference);

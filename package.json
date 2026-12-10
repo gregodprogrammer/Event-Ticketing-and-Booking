@@ -15,6 +15,7 @@
     "export:openapi": "node scripts/export-openapi.js",
     "seed": "node --disable-warning=ExperimentalWarning scripts/seed.js",
     "create:organizer": "node --disable-warning=ExperimentalWarning scripts/create-organizer.js",
+    "create:admin": "node --disable-warning=ExperimentalWarning scripts/create-admin.js",
     "oversell": "node --disable-warning=ExperimentalWarning scripts/oversell-demo.js"
   },
   "dependencies": {
