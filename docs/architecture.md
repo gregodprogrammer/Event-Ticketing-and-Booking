@@ -89,7 +89,7 @@ the database row already allows.
 | Staff | Check in tickets for events they are assigned to. Nothing else. |
 | Admin | Read **platform-wide** bookings with filters and pagination. Nothing else. |
 
-The role allowlist exists in three code places plus one schema constraint and
+The role allowlist exists in two code places plus one schema constraint and
 one documentation enum, and all of them list the same four values:
 
 - `src/http/guards.js` — which roles a route accepts
@@ -129,10 +129,11 @@ Every list returns `{ bookings, page, pageSize, hasMore }`. `page` starts at 1,
 
 Dashboard rate limiting is deliberately **not** part of Build 10. The existing
 limiters cover login and check-in only. A per-account or per-IP limiter for the
-admin and organizer listings is recorded as a future security enhancement. Ordering is
-`<sort column> <direction>, reference ASC`; rows with a missing value (an unpaid
-booking has no `paidAt`) sort last in both directions, and the reference
-tie-break keeps pages stable.
+admin and organizer listings is recorded as a future security enhancement.
+
+Listing order is `<sort column> <direction>, reference ASC`. Rows with a missing
+value (an unpaid booking has no `paidAt`) sort last in both directions, and the
+reference tie-break keeps pages stable.
 
 Response fields are deliberately narrow. No dashboard returns the internal
 booking row `id`, `organizerId`, `chargeId`, `operation`, `checkedInBy`,
@@ -148,12 +149,39 @@ Build 10 adds `bookings.event_id`, `(user_id, created_at)`,
 older database without touching data.
 
 The admin role is the one change SQLite cannot express with `ALTER TABLE`,
-because `users.role` has a `CHECK` constraint. `src/db/connection.js` rebuilds
-the table inside a transaction with foreign keys temporarily disabled, copies
-every row in its original order, renames the replacement, and runs
+because `users.role` has a `CHECK` constraint. `src/db/connection.js` runs the
+Build 9 start-up sequence first (`migrateSchema`: booking columns, then
+`schema.sql`, then user columns, in one transaction) and only then rebuilds
+`users`. The rebuild runs in its own transaction with foreign keys temporarily
+disabled, copies every row in its original order, recreates any custom index or
+trigger that belonged to `users`, renames the replacement, and runs
 `PRAGMA foreign_key_check` before committing. A failure rolls back and leaves
-the original table untouched. The rebuild only runs when the existing `users`
-table is a real users table that lacks `admin` in its constraint.
+the original table untouched.
+
+The rebuild is only attempted when the existing `users` table is a real users
+table whose role `CHECK` constraint does not list `admin`. That decision reads
+the role constraint itself rather than searching the statement, because `admin`
+can legitimately appear elsewhere — another column's default, or a comment
+SQLite keeps in the stored definition — without the role being allowed; a
+rebuild skipped for that reason would leave an admin that can never be
+provisioned.
+
+The rebuild copies a fixed list of the eight Build 9 columns, so it can neither
+repair a table that is missing a required column nor keep a column it does not
+know about. Both cases stop startup with an error that names the columns
+(missing, or unknown) and states that nothing was changed. A table that is
+missing information the rebuild needs cannot be migrated, and a table with an
+extra column would lose that column and its data, so neither is silently
+skipped or silently repaired.
+
+This preflight runs before any persistent setting or schema change — before
+`PRAGMA journal_mode = WAL`, which rewrites the database header, and before
+`schema.sql`, which adds the Build 10 indexes. A refused database therefore
+keeps its journal mode, its schema objects, its rows and its bytes. Once the
+preflight passes, startup enables WAL and then runs the schema step; if the
+users rebuild itself fails after that, its own transaction rolls back and leaves
+the users table untouched (the additive Build 10 indexes from the schema step
+remain, and they are harmless to Build 9).
 
 **Operational precondition:** take a verified backup of the SQLite file before
 opening an existing development database with Build 10 for the first time. The

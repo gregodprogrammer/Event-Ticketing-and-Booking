@@ -63,9 +63,21 @@ delivered to the browser.
 - [x] Attendee identity (name, email) is returned only to organizer and admin
       listings; attendees never see it about each other.
 - [x] The admin role migration is transactional, preserves every row, preserves
-      row order, re-checks foreign keys before commit, and rolls back safely.
+      row order and any custom `users` index or trigger, re-checks foreign keys
+      before commit, and rolls back safely.
 - [x] The migration refuses to rebuild a malformed table, so startup keeps failing
       as loudly as it did before instead of silently repairing it.
+- [x] The migration refuses to rebuild a `users` table that carries a column outside
+      the Build 9 contract, names the column, and changes nothing — the rebuild copies
+      a fixed column list, so continuing would drop that column and its data.
+- [x] A `users` table that is missing a required Build 9 column fails startup with an
+      error naming the missing columns. It is never silently skipped, because skipping
+      would leave an admin that can never be provisioned.
+- [x] That preflight runs before `PRAGMA journal_mode = WAL` and before `schema.sql`,
+      so a refused database keeps its journal mode, schema objects and rows.
+- [x] "Does the role constraint already allow admin?" is answered by reading the role
+      `CHECK` constraint itself, so `admin` in a comment or in another column's default
+      cannot mask a missing rebuild.
 - [x] Build 9 ticket signing, verification and atomic check-in are untouched by
       the dashboard code, which performs no writes.
 

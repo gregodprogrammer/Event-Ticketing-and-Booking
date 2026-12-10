@@ -861,10 +861,19 @@ describe('SQLite user migration', () => {
     legacy.exec(`
       CREATE TABLE users (
         id TEXT PRIMARY KEY,
-        role TEXT CHECK (role IN ('organizer', 'attendee', 'staff'))
+        name TEXT,
+        email TEXT UNIQUE,
+        password_hash TEXT,
+        role TEXT CHECK (role IN ('organizer', 'attendee', 'staff')),
+        created_by_organizer_id TEXT REFERENCES users (id),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'disabled')),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
       );
       CREATE TABLE staff_invitations (id TEXT PRIMARY KEY);
     `);
+    const usersBefore = legacy
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+      .get().sql;
     legacy.close();
 
     assert.throws(() => openDatabase(path), /no such column: staff_user_id/);
@@ -882,9 +891,14 @@ describe('SQLite user migration', () => {
       .map((column) => column.name);
 
     assert.deepEqual(tables, new Set(['users', 'staff_invitations']));
-    assert.equal(userColumns.includes('password_hash'), false);
-    assert.equal(userColumns.includes('created_by_organizer_id'), false);
-    assert.equal(userColumns.includes('status'), false);
+    // Every schema and migration change was rolled back: the users table is the
+    // definition it had before the attempt, and its role CHECK was not widened.
+    assert.equal(
+      afterFailure.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().sql,
+      usersBefore,
+    );
+    assert.doesNotMatch(usersBefore, /'admin'/);
+    assert.equal(userColumns.length, 8);
     afterFailure.close();
   });
 });

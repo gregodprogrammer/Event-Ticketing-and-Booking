@@ -239,10 +239,17 @@ const toBookingListRow = (row) =>
     attendeeEmail: row.attendee_email,
   };
 
-// LIKE treats % and _ as wildcards. The domain layer only lets letters and
-// digits through, but escaping here means a future caller cannot break that.
-function escapeLikePattern(value) {
-  return value.replace(/[\\%_]/g, (character) => `\\${character}`);
+// A prefix search has to be able to use the index on bookings.reference. LIKE
+// cannot: SQLite only applies its LIKE index optimisation when
+// case_sensitive_like is ON, which is not the default, so LIKE would scan the
+// table. GLOB compares with BINARY collation, so a literal prefix becomes a
+// range search on the index. GLOB is also case-sensitive, which matches the
+// domain layer: booking references are generated in upper case and the parser
+// upper-cases the query. The parser only lets letters and digits through, but
+// the metacharacters are neutralised here so a future caller cannot widen the
+// pattern into a wildcard match.
+function globPrefixPattern(value) {
+  return `${value.replace(/[*?[\]]/g, (character) => `[${character}]`)}*`;
 }
 
 const toRefund = (row) =>
@@ -582,11 +589,17 @@ export function createSqliteRepository({ path, db = openDatabase(path) } = {}) {
       parameters.push(filters.to);
     }
     if (filters.referencePrefix !== undefined) {
-      conditions.push("bookings.reference LIKE ? ESCAPE '\\'");
-      parameters.push(`${escapeLikePattern(filters.referencePrefix)}%`);
+      // Index-friendly prefix search: `bookings.reference GLOB 'ABCD*'`.
+      conditions.push('bookings.reference GLOB ?');
+      parameters.push(globPrefixPattern(filters.referencePrefix));
     }
 
-    const orderColumn = BOOKING_SORT_COLUMNS[query.sort] ?? BOOKING_SORT_COLUMNS.createdAt;
+    // Object.hasOwn, not a plain lookup: a key such as constructor or toString
+    // exists on the prototype chain, and interpolating it would put a function
+    // into the SQL. Only own, whitelisted keys may name a column.
+    const orderColumn = Object.hasOwn(BOOKING_SORT_COLUMNS, query.sort)
+      ? BOOKING_SORT_COLUMNS[query.sort]
+      : BOOKING_SORT_COLUMNS.createdAt;
     const direction = query.order === 'asc' ? 'ASC' : 'DESC';
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 

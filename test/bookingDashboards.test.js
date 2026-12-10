@@ -211,6 +211,22 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
         );
       });
 
+      it('matches a reference prefix whatever its case, and returns an empty page when nothing matches', async () => {
+        // The parser upper-cases the prefix, so a lower-case query still matches
+        // the upper-case reference that was stored.
+        assert.deepEqual(references((await call('ada', '/api/bookings?q=aaa')).body), ['AAAA1111']);
+        assert.deepEqual(references((await call('ada', '/api/bookings?q=AAAA')).body), ['AAAA1111']);
+        // Every reference starting with B, not only the caller's first row.
+        assert.deepEqual(references((await call('ada', '/api/bookings?q=b')).body), ['BBBB2222']);
+        // No dashboard error and no stray rows when the prefix matches nothing.
+        const empty = await call('ada', '/api/bookings?q=ZZZZ');
+        assert.equal(empty.status, 200);
+        assert.deepEqual(empty.body, { bookings: [], page: 1, pageSize: 20, hasMore: false });
+        // The prefix never widens the scope: ada has no C booking, Bayo does.
+        assert.deepEqual((await call('ada', '/api/bookings?q=C')).body.bookings, []);
+        assert.deepEqual(references((await call('bayo', '/api/bookings?q=C')).body), ['CCCC3333']);
+      });
+
       it('pages through the history without gaps or duplicates', async () => {
         const first = await call('ada', '/api/bookings?pageSize=2&page=1');
         assert.deepEqual(references(first.body), ['DDDD4444', 'BBBB2222']);
@@ -460,6 +476,42 @@ for (const [name, makeRepository] of Object.entries(REPOSITORIES)) {
   });
 }
 
+// Records the SQL the repository builds, and the values it binds, without
+// changing what the repository does.
+function trackingDatabase(database) {
+  const statements = [];
+  const proxy = new Proxy(database, {
+    get(target, property) {
+      if (property !== 'prepare') {
+        const value = Reflect.get(target, property, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      }
+      return (sql) => {
+        const statement = target.prepare(sql);
+        const record = { sql, parameters: [] };
+        statements.push(record);
+        return {
+          all: (...parameters) => {
+            record.parameters = parameters;
+            return statement.all(...parameters);
+          },
+          get: (...parameters) => statement.get(...parameters),
+          run: (...parameters) => statement.run(...parameters),
+        };
+      };
+    },
+  });
+  return { proxy, statements };
+}
+
+const SORT_QUERY = {
+  filters: {},
+  sort: 'createdAt',
+  order: 'desc',
+  limit: 21,
+  offset: 0,
+};
+
 describe('booking dashboard indexes', () => {
   it('creates the list indexes on a fresh database', () => {
     const database = openDatabase();
@@ -477,6 +529,75 @@ describe('booking dashboard indexes', () => {
         'bookings_created_at',
       ]) {
         assert.ok(indexes.has(name), `${name} should exist`);
+      }
+    } finally {
+      database.close();
+    }
+  });
+
+  it('uses the reference index for a prefix search instead of scanning bookings', async () => {
+    const database = openDatabase();
+    try {
+      const { proxy, statements } = trackingDatabase(database);
+      const repository = createSqliteRepository({ db: proxy });
+
+      await repository.listBookingsForAdmin({
+        ...SORT_QUERY,
+        filters: { referencePrefix: 'AAAA' },
+      });
+
+      const prefixQueries = statements.filter((record) => record.sql.includes('GLOB'));
+      assert.equal(prefixQueries.length, 1, 'the prefix filter should build one GLOB query');
+      const [{ sql, parameters }] = prefixQueries;
+
+      // The repository asks for a literal prefix with the index-friendly
+      // operator, not a case-insensitive LIKE scan.
+      assert.match(sql, /bookings\.reference GLOB \?/);
+      assert.doesNotMatch(sql, /\bLIKE\b/);
+      assert.equal(parameters[0], 'AAAA*');
+
+      // The plan below is the plan for the statement and the values above.
+      const plan = database
+        .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+        .all(...parameters)
+        .map((row) => row.detail);
+
+      assert.ok(
+        plan.some(
+          (detail) => /SEARCH bookings USING INDEX/.test(detail) && /reference>\?/.test(detail),
+        ),
+        `expected an index range search on reference, got: ${plan.join(' | ')}`,
+      );
+      assert.equal(
+        plan.some((detail) => /^SCAN bookings$/i.test(detail)),
+        false,
+        `the prefix search must not scan bookings: ${plan.join(' | ')}`,
+      );
+    } finally {
+      database.close();
+    }
+  });
+
+  it('never turns an unknown sort key into a SQL column', async () => {
+    const database = openDatabase();
+    try {
+      const { proxy, statements } = trackingDatabase(database);
+      const repository = createSqliteRepository({ db: proxy });
+
+      for (const sort of ['constructor', 'toString', '__proto__']) {
+        statements.length = 0;
+        await repository.listBookingsForAdmin({ ...SORT_QUERY, sort });
+
+        const [query] = statements.filter((record) => record.sql.includes('ORDER BY'));
+        assert.ok(query, `a list query should run for sort=${sort}`);
+        // Inherited keys are ignored and the default column is used instead.
+        assert.match(
+          query.sql,
+          /ORDER BY \(bookings\.created_at IS NULL\) ASC, bookings\.created_at DESC/,
+        );
+        for (const forbidden of ['constructor', 'toString', '__proto__', 'function']) {
+          assert.doesNotMatch(query.sql, new RegExp(forbidden));
+        }
       }
     } finally {
       database.close();

@@ -301,10 +301,19 @@ describe('admin role schema and migration', () => {
     legacy.exec(`
       CREATE TABLE users (
         id TEXT PRIMARY KEY,
-        role TEXT CHECK (role IN ('organizer', 'attendee', 'staff'))
+        name TEXT,
+        email TEXT UNIQUE,
+        password_hash TEXT,
+        role TEXT CHECK (role IN ('organizer', 'attendee', 'staff')),
+        created_by_organizer_id TEXT REFERENCES users (id),
+        status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'disabled')),
+        created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
       );
       CREATE TABLE staff_invitations (id TEXT PRIMARY KEY);
     `);
+    const usersBefore = legacy
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'")
+      .get().sql;
     legacy.close();
 
     assert.throws(() => openDatabase(path), /no such column: staff_user_id/);
@@ -312,7 +321,12 @@ describe('admin role schema and migration', () => {
     const after = new DatabaseSync(path);
     try {
       const columns = after.prepare('PRAGMA table_info(users)').all().map((column) => column.name);
-      assert.deepEqual(columns, ['id', 'role']);
+      assert.equal(columns.length, 8);
+      assert.equal(
+        after.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'").get().sql,
+        usersBefore,
+      );
+      assert.doesNotMatch(usersBefore, /'admin'/);
       assert.equal(
         after.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE name = 'users_role_migration'")
           .get().count,
