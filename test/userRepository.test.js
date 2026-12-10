@@ -898,7 +898,20 @@ describe('SQLite user migration', () => {
       usersBefore,
     );
     assert.doesNotMatch(usersBefore, /'admin'/);
-    assert.equal(userColumns.length, 8);
+    // All eight original columns are still present, in their original order. The
+    // rollback restores the table as it was, so none of the columns the schema
+    // step would have added, and none of the columns the fixture already had,
+    // may go missing.
+    assert.deepEqual(userColumns, [
+      'id',
+      'name',
+      'email',
+      'password_hash',
+      'role',
+      'created_by_organizer_id',
+      'status',
+      'created_at',
+    ]);
     afterFailure.close();
   });
 });
