@@ -22,7 +22,16 @@ function searchCriteria(query) {
 
 export function registerApiRoutes(
   router,
-  { authService, authGuards, eventService, bookingService, staffService, waitlistService, checkinService },
+  {
+    authService,
+    authGuards,
+    eventService,
+    bookingService,
+    bookingQueryService,
+    staffService,
+    waitlistService,
+    checkinService,
+  },
 ) {
   const { requireRole, withOptionalUser } = authGuards;
   router.get('/openapi.json', () => ({ status: 200, body: openApiDocument }));
@@ -116,6 +125,38 @@ export function registerApiRoutes(
     })),
   );
 
+  // Build 10: bookings across the events this organizer owns.
+  router.get(
+    '/api/organizer/bookings',
+    requireRole(['organizer'], async ({ query, user }) => ({
+      status: 200,
+      body: await bookingQueryService.listOrganizerBookings(user.id, query),
+    })),
+  );
+
+  // Build 10: bookings for one owned event. A different organizer gets FORBIDDEN.
+  router.get(
+    '/api/organizer/events/:eventId/bookings',
+    requireRole(['organizer'], async ({ params, query, user }) => ({
+      status: 200,
+      body: await bookingQueryService.listOrganizerEventBookings(
+        user.id,
+        params.eventId,
+        query,
+      ),
+    })),
+  );
+
+  // Build 10: the authenticated attendee's own booking history. The attendee id
+  // comes from the verified token and database row, never from the query.
+  router.get(
+    '/api/bookings',
+    requireRole(['attendee'], async ({ query, user }) => ({
+      status: 200,
+      body: await bookingQueryService.listOwnBookings(user.id, query),
+    })),
+  );
+
   router.post(
     '/api/bookings',
     requireRole(['attendee'], async ({ body, user }) => ({
@@ -201,6 +242,16 @@ export function registerApiRoutes(
     requireRole(['attendee'], async ({ params, user }) => ({
       status: 201,
       body: await waitlistService.acceptOffer(user.id, params.id),
+    })),
+  );
+
+  // Build 10: platform-wide booking information, admin only. There is no route
+  // that grants this role; administrators are provisioned out of band.
+  router.get(
+    '/api/admin/bookings',
+    requireRole(['admin'], async ({ query, user }) => ({
+      status: 200,
+      body: await bookingQueryService.listPlatformBookings(user.id, query),
     })),
   );
 

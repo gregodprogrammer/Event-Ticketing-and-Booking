@@ -6,7 +6,7 @@ const ALGORITHM = 'HS256';
 const DEFAULT_EXPIRY_SECONDS = 60 * 60;
 const SIGNATURE_LENGTH = 32;
 const MAX_TOKEN_LENGTH = 8192;
-const USER_ROLES = new Set(['attendee', 'organizer', 'staff']);
+const USER_ROLES = new Set(['attendee', 'organizer', 'staff', 'admin']);
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/;
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 

@@ -8,6 +8,7 @@ import { createMockPaymentGateway } from './lib/mockPaymentGateway.js';
 import { createSqliteRepository } from './repositories/sqlite.js';
 import { createAuthService } from './services/authService.js';
 import { createBookingService } from './services/bookingService.js';
+import { createBookingQueryService } from './services/bookingQueryService.js';
 import { createEventService } from './services/eventService.js';
 import { createStaffService } from './services/staffService.js';
 import { createWaitlistService } from './services/waitlistService.js';
@@ -56,6 +57,7 @@ function createApplication({
     now,
     onSeatsFreed: waitlistService.offerAvailable,
   });
+  const bookingQueryService = createBookingQueryService({ repository });
   const staffService = createStaffService({ repository });
   const checkinService = createCheckinService({
     repository,
@@ -74,6 +76,7 @@ function createApplication({
     authGuards,
     eventService,
     bookingService,
+    bookingQueryService,
     staffService,
     waitlistService,
     checkinService,

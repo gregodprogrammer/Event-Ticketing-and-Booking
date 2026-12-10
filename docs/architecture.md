@@ -74,3 +74,90 @@ stateDiagram-v2
   refunded --> [*]
   checked_in --> [*]
 ```
+
+## Roles and authorization (Build 10)
+
+The authenticated user is always resolved from the database on every request:
+`src/http/guards.js` verifies the token, then loads the account and reads its
+persisted role and status. A role claim in the token can never grant more than
+the database row already allows.
+
+| Role | What it may do |
+|---|---|
+| Attendee | Book, pay, cancel, join waitlists, read a single owned booking, and list **their own** bookings. |
+| Organizer | Create and publish events, manage Staff, and list bookings for **events they own**. |
+| Staff | Check in tickets for events they are assigned to. Nothing else. |
+| Admin | Read **platform-wide** bookings with filters and pagination. Nothing else. |
+
+The role allowlist exists in three code places plus one schema constraint and
+one documentation enum, and all of them list the same four values:
+
+- `src/http/guards.js` — which roles a route accepts
+- `src/lib/token.js` — which roles a token may carry
+- `src/db/schema.sql` — the `users.role` CHECK constraint
+- `src/http/openapi.js` — the documented enum
+
+There is no HTTP route that creates an admin. `scripts/create-admin.js` is the
+only code path that writes `role = 'admin'`, and it refuses to run unless
+`NODE_ENV=development` or `ADMIN_PROVISIONING_ENABLED=true`.
+
+## Booking dashboards (Build 10)
+
+```mermaid
+flowchart LR
+  client[Client] -->|Bearer token| guard[requireRole]
+  guard --> service[bookingQueryService]
+  service --> rules[bookingQuery: parse, filter, sort]
+  service --> repository[Repository]
+  repository --> store[(SQLite or memory)]
+```
+
+- **Routes** (`src/http/routes.js`) choose the role and pass only the verified
+  `user.id` plus the raw query string.
+- **Service** (`src/services/bookingQueryService.js`) validates the query,
+  checks event ownership for the per-event endpoint, and shapes the response.
+  It performs no writes.
+- **Domain** (`src/domain/bookingQuery.js`) owns the pagination limits, the
+  sort whitelist, the filter rule and the tie-break ordering.
+- **Repositories** apply the scope and filters. For an organizer the ownership
+  condition (`events.organizer_id = ?`) is part of the SQL `WHERE` clause, not a
+  filter applied afterwards in JavaScript.
+
+Every list returns `{ bookings, page, pageSize, hasMore }`. `page` starts at 1,
+`pageSize` defaults to 20 and is capped at 100. The repository fetches
+`pageSize + 1` rows so `hasMore` needs no second count query.
+
+Dashboard rate limiting is deliberately **not** part of Build 10. The existing
+limiters cover login and check-in only. A per-account or per-IP limiter for the
+admin and organizer listings is recorded as a future security enhancement. Ordering is
+`<sort column> <direction>, reference ASC`; rows with a missing value (an unpaid
+booking has no `paidAt`) sort last in both directions, and the reference
+tie-break keeps pages stable.
+
+Response fields are deliberately narrow. No dashboard returns the internal
+booking row `id`, `organizerId`, `chargeId`, `operation`, `checkedInBy`,
+password material or signing secrets. Organizer and admin rows add
+`attendeeName` and `attendeeEmail` only. The admin route still accepts an
+`organizerId` filter; the filter is applied in SQL and the id is never echoed.
+
+### Indexes and the admin migration
+
+Build 10 adds `bookings.event_id`, `(user_id, created_at)`,
+`(event_id, created_at)` and `created_at` indexes. They are declared with
+`CREATE INDEX IF NOT EXISTS`, so the existing startup migration adds them to an
+older database without touching data.
+
+The admin role is the one change SQLite cannot express with `ALTER TABLE`,
+because `users.role` has a `CHECK` constraint. `src/db/connection.js` rebuilds
+the table inside a transaction with foreign keys temporarily disabled, copies
+every row in its original order, renames the replacement, and runs
+`PRAGMA foreign_key_check` before committing. A failure rolls back and leaves
+the original table untouched. The rebuild only runs when the existing `users`
+table is a real users table that lacks `admin` in its constraint.
+
+**Operational precondition:** take a verified backup of the SQLite file before
+opening an existing development database with Build 10 for the first time. The
+migration is transactional and verified, but the backup is the recovery path if
+the process is interrupted by the operating system. Build 10 was never run
+against an existing local database during development; every migration test used
+a temporary copy.

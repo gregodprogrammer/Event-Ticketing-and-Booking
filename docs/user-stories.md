@@ -9,6 +9,7 @@ Each Build is one sprint. The "Build" column says which build finishes the story
 | Organizer | Creates, edits and publishes events and ticket tiers |
 | Attendee | Browses, books, pays, cancels, joins waitlists |
 | Staff | Checks people in at the door |
+| Admin | Reads platform-wide bookings. Provisioned out of band; no request can grant the role. |
 
 ## Backlog
 
@@ -30,6 +31,9 @@ Each Build is one sprint. The "Build" column says which build finishes the story
 | S14 | staff | scan a ticket's QR code at the door | I can admit the right people | Must | 9 |
 | S15 | staff | have forged and repeated scans rejected | nobody gets in twice or with a fake | Must | 9 |
 | S16 | team | run automated tests on every push | we notice breakage early | Should | 2 to 9 |
+| S17 | attendee | see my own booking history, filtered and paginated | I can track everything I booked | Must | 10 |
+| S18 | organizer | see bookings for my own events | I can run the events I own | Must | 10 |
+| S19 | admin | see platform-wide bookings with filters | I can support attendees and organizers | Must | 10 |
 
 **Stretch:** organizer sales dashboard, per-seat tickets, promo codes, waitlist notifications, partial refunds, organizer cancels the whole event.
 
@@ -55,6 +59,9 @@ Each story's Given/When/Then criteria are in the file of the Build that first de
 | S14 | [Build 9](build-9.md) |
 | S15 | [Build 9](build-9.md) |
 | S16 | [Build 2](build-2.md) |
+| S17 | [Build 10](build-10.md) |
+| S18 | [Build 10](build-10.md) |
+| S19 | [Build 10](build-10.md) |
 
 ## Definition of done (every story)
 

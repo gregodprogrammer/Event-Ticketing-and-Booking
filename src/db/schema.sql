@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS users (
   name        TEXT,
   email       TEXT UNIQUE,
   password_hash TEXT,
-  role        TEXT CHECK (role IN ('organizer', 'attendee', 'staff')),
+  -- Build 10 adds the platform admin role. Existing databases are rebuilt by
+  -- src/db/connection.js, because SQLite cannot alter a CHECK constraint.
+  role        TEXT CHECK (role IN ('organizer', 'attendee', 'staff', 'admin')),
   created_by_organizer_id TEXT REFERENCES users (id),
   status      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'pending', 'disabled')),
   created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
@@ -112,6 +114,13 @@ CREATE TABLE IF NOT EXISTS waitlist_offers (
 CREATE INDEX IF NOT EXISTS ticket_tiers_event_id ON ticket_tiers (event_id);
 CREATE INDEX IF NOT EXISTS bookings_tier_id ON bookings (tier_id);
 CREATE INDEX IF NOT EXISTS bookings_user_id ON bookings (user_id);
+-- Build 10: the booking dashboards scope by attendee or organizer and order
+-- by creation time. These are additive, so an older database gains them on
+-- the next startup without any data change.
+CREATE INDEX IF NOT EXISTS bookings_event_id ON bookings (event_id);
+CREATE INDEX IF NOT EXISTS bookings_user_created ON bookings (user_id, created_at);
+CREATE INDEX IF NOT EXISTS bookings_event_created ON bookings (event_id, created_at);
+CREATE INDEX IF NOT EXISTS bookings_created_at ON bookings (created_at);
 CREATE INDEX IF NOT EXISTS bookings_pending_created_at ON bookings (created_at)
   WHERE status = 'pending' AND operation IS NULL;
 CREATE INDEX IF NOT EXISTS refund_records_pending ON refund_records (created_at)

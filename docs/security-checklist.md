@@ -38,3 +38,55 @@ the QR token with jsQR. The backend remains the authority for ticket validity.
 Manual paste entry remains available. Camera permission requires HTTPS or
 localhost. The QR generation package is server-side and no signing secret is
 delivered to the browser.
+
+## Build 10 additions
+
+- [x] Admin is a real role in the schema, the guard allowlist and the token allowlist.
+- [x] No HTTP route and no request body can create an admin or change a role.
+- [x] Admin accounts are provisioned out of band with `npm run create:admin`, which
+      refuses to run unless `NODE_ENV=development` or `ADMIN_PROVISIONING_ENABLED=true`.
+- [x] Public registration always writes `role = 'attendee'`, even when the body asks for admin.
+- [x] Dashboard identity comes from the verified token and the database row, never
+      from `userId`, `organizerId`, a role claim in the query, or the request body.
+- [x] Organizer ownership (`events.organizer_id = ?`) is part of the SQL `WHERE`
+      clause, so pagination cannot return another organizer's rows.
+- [x] Per-event access returns `FORBIDDEN` for another organizer's event and
+      `NOT_FOUND` for an event that does not exist.
+- [x] Every query parameter is validated; unknown and unsupported parameters are
+      rejected instead of ignored.
+- [x] Sorting is a server-side whitelist; SQL is fully parameterised.
+- [x] Pagination is capped (`pageSize` 20 by default, maximum 100) with a combined
+      page cap, so a deep offset cannot be used to exhaust the server.
+- [x] Dashboard responses never include the internal booking row id, `organizerId`,
+      `chargeId`, `operation`, `checkedInBy`, password material or signing secrets.
+      The admin `organizerId` filter is applied in SQL and is never echoed back.
+- [x] Attendee identity (name, email) is returned only to organizer and admin
+      listings; attendees never see it about each other.
+- [x] The admin role migration is transactional, preserves every row, preserves
+      row order, re-checks foreign keys before commit, and rolls back safely.
+- [x] The migration refuses to rebuild a malformed table, so startup keeps failing
+      as loudly as it did before instead of silently repairing it.
+- [x] Build 9 ticket signing, verification and atomic check-in are untouched by
+      the dashboard code, which performs no writes.
+
+## Future security enhancements (not in Build 10)
+
+- Add a per-account or per-IP rate limiter for the organizer and admin booking
+  listings. Build 10 deliberately adds no dashboard rate limiting; only login and
+  check-in are limited today.
+- Add an automated pre-migration backup step (or a hard preflight gate) around the
+  one-time `users` table rebuild, beyond the documented operator backup.
+
+## Migration runbook (Build 10)
+
+1. Stop the server so no other process holds the database.
+2. Copy `data/ticketing.db` (and, if present, `ticketing.db-wal`) to a verified
+   backup location and confirm the copy opens with `PRAGMA integrity_check`.
+3. Start the server once. Startup rebuilds the `users` table to admit `admin`,
+   re-checks every foreign key and commits; a failure rolls back and leaves the
+   original table intact.
+4. Confirm an admin can be provisioned with `npm run create:admin`, then delete or
+   move the backup according to your retention policy.
+
+Build 10 was never applied to an existing local development database during
+development. All migration verification used temporary copies.

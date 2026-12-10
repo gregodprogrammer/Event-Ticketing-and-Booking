@@ -1,4 +1,4 @@
-# API examples (Build 8)
+# API examples (Build 10)
 
 Every call the API supports, with `curl`, in the order you would use them:
 create, publish, book, pay. Start the server first:
@@ -24,6 +24,7 @@ migrated or reassigned by this change.
 ```bash
 ATTENDEE_TOKEN=paste-access-token-from-registration-or-login
 ORGANIZER_TOKEN=paste-access-token-for-an-organizer-account
+ADMIN_TOKEN=paste-access-token-for-a-provisioned-admin
 ```
 
 Send protected requests with `Authorization: Bearer <token>`. Event creation,
@@ -236,3 +237,64 @@ variables when needed:
 ```bash
 curl -s http://localhost:3000/health
 ```
+
+## 12. Booking dashboards (Build 10)
+
+Three read-only lists. Each returns the same envelope:
+
+```json
+{ "bookings": [], "page": 1, "pageSize": 20, "hasMore": false }
+```
+
+`page` starts at 1. `pageSize` defaults to 20 and is capped at 100. Filters:
+`status`, `eventId`, `from`, `to`, `q` (reference prefix), `sort`
+(`createdAt`, `paidAt`, `amountCents`), `order` (`asc`, `desc`). Unknown or
+unsupported parameters are rejected with `VALIDATION`; they are never ignored.
+
+### 12a. The attendee's own history
+
+```bash
+curl -s 'http://localhost:3000/api/bookings?status=paid&pageSize=20' \
+  -H "Authorization: Bearer $ATTENDEE_TOKEN"
+```
+
+Only bookings made by that attendee are returned. `userId` and `organizerId`
+are not accepted parameters on this route.
+
+### 12b. An organizer's own events
+
+```bash
+curl -s 'http://localhost:3000/api/organizer/bookings' \
+  -H "Authorization: Bearer $ORGANIZER_TOKEN"
+
+curl -s "http://localhost:3000/api/organizer/events/$EVENT_ID/bookings" \
+  -H "Authorization: Bearer $ORGANIZER_TOKEN"
+```
+
+The organizer comes from the token. Another organizer's event is rejected with
+`403 FORBIDDEN`; an event that does not exist is `404 NOT_FOUND`. Rows include
+`attendeeName` and `attendeeEmail` for event administration.
+
+### 12c. Platform-wide, admin only
+
+Provision an admin once, out of band:
+
+```bash
+NODE_ENV=development \
+ADMIN_NAME='Platform Admin' \
+ADMIN_EMAIL='admin@example.test' \
+ADMIN_PASSWORD='a-long-admin-password' \
+npm run create:admin
+```
+
+Then log in with that account and use the token:
+
+```bash
+curl -s 'http://localhost:3000/api/admin/bookings?organizerId=ORG_ID&status=paid&page=1' \
+  -H "Authorization: Bearer $ADMIN_TOKEN"
+```
+
+Admin rows add `attendeeName` and `attendeeEmail`. The `organizerId` filter is
+accepted, but the organizer id is never returned. No dashboard returns
+`organizerId`, `chargeId`, `operation`, the internal booking row id, passwords or
+signing secrets. Attendee and organizer accounts receive `403 FORBIDDEN` here.

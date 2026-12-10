@@ -1,4 +1,4 @@
-# Milestones: Nine Builds
+# Milestones: Ten Builds
 
 Each Build is one weekly session, and each one ends with something you can run and show. A Build starts from the finished state of the one before it, so keep your `main` branch working.
 
@@ -13,6 +13,7 @@ Each Build is one weekly session, and each one ends with something you can run a
 | [7](build-7.md) | 10 | Login, roles and a connected app | S01, S13, S02, S03, S04 |
 | [8](build-8.md) | 11 | Refunds, waitlist, expiry, real test suite | S09, S10, S11, S12 |
 | [9](build-9.md) | 12 | QR check-in, CI, security, demo-ready | S14, S15, S16 |
+| [10](build-10.md) | 13 | Booking dashboards and the platform admin role | S17, S18, S19 |
 
 Open a Build's file to see its deliverables, what you practise, when it is done, and its user stories with acceptance criteria.
 

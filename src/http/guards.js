@@ -1,7 +1,7 @@
 import { DomainError } from '../domain/errors.js';
 import { verifyAccessToken } from '../lib/token.js';
 
-const USER_ROLES = new Set(['attendee', 'organizer', 'staff']);
+const USER_ROLES = new Set(['attendee', 'organizer', 'staff', 'admin']);
 const AUTHENTICATION_ERROR_MESSAGE = 'Authentication is required';
 const AUTHORIZATION_ERROR_MESSAGE = 'You do not have permission to access this resource';
 

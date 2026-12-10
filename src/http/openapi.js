@@ -24,6 +24,101 @@ const referenceParam = {
   schema: { type: 'string' },
 };
 
+// Build 10: booking dashboards share one paginated query surface.
+const pageQueryParam = {
+  name: 'page',
+  in: 'query',
+  required: false,
+  description: 'Page number, starting at 1.',
+  schema: { type: 'integer', minimum: 1, maximum: 10_000, default: 1 },
+};
+const pageSizeQueryParam = {
+  name: 'pageSize',
+  in: 'query',
+  required: false,
+  description: 'Rows per page. Default 20, maximum 100.',
+  schema: { type: 'integer', minimum: 1, maximum: 100, default: 20 },
+};
+const statusQueryParam = {
+  name: 'status',
+  in: 'query',
+  required: false,
+  description: 'Only bookings in this state.',
+  schema: {
+    type: 'string',
+    enum: ['pending', 'paid', 'cancelled', 'refunded', 'checked_in'],
+  },
+};
+const eventIdQueryParam = {
+  name: 'eventId',
+  in: 'query',
+  required: false,
+  description: 'Only bookings for this event.',
+  schema: { type: 'string', maxLength: 128 },
+};
+const organizerIdQueryParam = {
+  name: 'organizerId',
+  in: 'query',
+  required: false,
+  description: 'Admin only. Only bookings for events owned by this organizer.',
+  schema: { type: 'string', maxLength: 128 },
+};
+const attendeeIdQueryParam = {
+  name: 'attendeeId',
+  in: 'query',
+  required: false,
+  description: 'Admin only. Only bookings made by this attendee account.',
+  schema: { type: 'string', maxLength: 128 },
+};
+const fromQueryParam = {
+  name: 'from',
+  in: 'query',
+  required: false,
+  description: 'Only bookings created at or after this ISO 8601 instant.',
+  schema: { type: 'string', format: 'date-time' },
+};
+const toQueryParam = {
+  name: 'to',
+  in: 'query',
+  required: false,
+  description: 'Only bookings created at or before this ISO 8601 instant.',
+  schema: { type: 'string', format: 'date-time' },
+};
+const referenceSearchParam = {
+  name: 'q',
+  in: 'query',
+  required: false,
+  description: 'Only bookings whose reference starts with these letters or digits.',
+  schema: { type: 'string', minLength: 1, maxLength: 32, pattern: '^[A-Za-z0-9]+$' },
+};
+const sortQueryParam = {
+  name: 'sort',
+  in: 'query',
+  required: false,
+  description: 'Whitelisted sort key. Missing values always sort last.',
+  schema: { type: 'string', enum: ['createdAt', 'paidAt', 'amountCents'], default: 'createdAt' },
+};
+const orderQueryParam = {
+  name: 'order',
+  in: 'query',
+  required: false,
+  description: 'Sort direction.',
+  schema: { type: 'string', enum: ['asc', 'desc'], default: 'desc' },
+};
+const eventIdPathParam = {
+  name: 'eventId',
+  in: 'path',
+  required: true,
+  description: 'Event id',
+  schema: { type: 'string' },
+};
+const paginationParams = [
+  pageQueryParam,
+  pageSizeQueryParam,
+  sortQueryParam,
+  orderQueryParam,
+];
+
 const errors = {
   validation: errorResponse('The input is missing or wrong.', ['VALIDATION', 'INVALID_JSON']),
   unauthenticated: errorResponse('The Bearer access token is missing or invalid.', ['UNAUTHENTICATED']),
@@ -37,13 +132,15 @@ export const openApiDocument = {
   openapi: '3.1.0',
   info: {
     title: 'Event Ticketing API',
-    version: '0.9.0',
+    version: '0.10.0',
     description: [
       'Create accounts, log in, create events and ticket tiers, publish them, search, book, pay with a mock card, cancel with refunds, and join timed waitlists.',
       '',
       'Since Build 5, data is stored in **SQLite** (`data/ticketing.db`) and survives a restart. When many people book the last seats at the same moment, exactly enough of them succeed and the rest get `SOLD_OUT`.',
       '',
       '**Authentication.** Register or log in to receive a JWT access token. Protected event operations require the Organizer role; booking operations require the Attendee role. Public registration creates Attendee accounts only.',
+      '',
+      '**Roles.** Attendee, Organizer, Staff and Admin. Admins are provisioned out of band with `npm run create:admin`; no endpoint and no request body can grant that role. Booking dashboards are available to attendees (their own history), organizers (their own events) and admins (platform-wide).',
       '',
       '**Money** is always a whole number of the smallest unit (kobo or cents): `500000` is 5,000.00.',
       '',
@@ -55,7 +152,9 @@ export const openApiDocument = {
     { name: 'Authentication', description: 'Register attendee accounts and log in.' },
     { name: 'Staff', description: 'Organizer-controlled Staff provisioning.' },
     { name: 'Events', description: 'Organizers create and publish events. Anyone can search published ones.' },
-    { name: 'Bookings', description: 'Attendees book, pay and cancel. Only the person who made a booking can see or change it.' },
+    { name: 'Bookings', description: 'Attendees book, pay, cancel and list their own bookings. Only the person who made a booking can see or change it.' },
+    { name: 'Organizer', description: 'Organizers read bookings for the events they own.' },
+    { name: 'Admin', description: 'Platform-wide booking administration.' },
     { name: 'Waitlist', description: 'Attendees join FIFO waitlists and accept time-limited seat offers.' },
     { name: 'System' },
   ],
@@ -305,6 +404,115 @@ export const openApiDocument = {
           403: errors.forbidden,
           404: errors.notFound,
           409: errorResponse('Not enough seats left, or the event is not published.', ['SOLD_OUT', 'INVALID_STATE']),
+        },
+      },
+      get: {
+        tags: ['Bookings'],
+        summary: 'List my bookings',
+        description: [
+          "Requires the Attendee role. Returns only the authenticated attendee's own bookings, newest first. (S17)",
+          '',
+          'Pagination is always `{ bookings, page, pageSize, hasMore }`. `pageSize` defaults to 20 and is capped at 100. Every query parameter is validated: an unknown or unsupported one is rejected with `VALIDATION`.',
+        ].join('\n'),
+        operationId: 'listMyBookings',
+        security: asAttendee,
+        parameters: [
+          statusQueryParam,
+          eventIdQueryParam,
+          fromQueryParam,
+          toQueryParam,
+          referenceSearchParam,
+          ...paginationParams,
+        ],
+        responses: {
+          200: { description: "One page of the attendee's bookings.", ...json(ref('BookingList')) },
+          400: errors.validation,
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+        },
+      },
+    },
+    '/api/organizer/bookings': {
+      get: {
+        tags: ['Organizer'],
+        summary: 'List bookings across my events',
+        description: [
+          'Requires the Organizer role. The organizer id is taken from the authenticated account, never from the request, and the ownership condition is applied inside the database query. (S18)',
+          '',
+          'Includes attendee name and email for legitimate event administration. It never includes `chargeId`, `operation`, secrets, or the internal booking row id.',
+        ].join('\n'),
+        operationId: 'listOrganizerBookings',
+        security: asOrganizer,
+        parameters: [
+          statusQueryParam,
+          eventIdQueryParam,
+          fromQueryParam,
+          toQueryParam,
+          referenceSearchParam,
+          ...paginationParams,
+        ],
+        responses: {
+          200: { description: 'One page of bookings for events this organizer owns.', ...json(ref('BookingList')) },
+          400: errors.validation,
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+        },
+      },
+    },
+    '/api/organizer/events/{eventId}/bookings': {
+      get: {
+        tags: ['Organizer'],
+        summary: 'List bookings for one of my events',
+        description: [
+          "Requires the Organizer role and ownership of the event. Another organizer's event is rejected with `FORBIDDEN`; an event that does not exist is `NOT_FOUND`. (S18)",
+          '',
+          'The ownership condition is repeated in the database query, so no row can be returned for an event the caller does not own.',
+        ].join('\n'),
+        operationId: 'listOrganizerEventBookings',
+        security: asOrganizer,
+        parameters: [
+          eventIdPathParam,
+          statusQueryParam,
+          fromQueryParam,
+          toQueryParam,
+          referenceSearchParam,
+          ...paginationParams,
+        ],
+        responses: {
+          200: { description: 'One page of bookings for the owned event.', ...json(ref('BookingList')) },
+          400: errors.validation,
+          401: errors.unauthenticated,
+          403: errors.forbidden,
+          404: errors.notFound,
+        },
+      },
+    },
+    '/api/admin/bookings': {
+      get: {
+        tags: ['Admin'],
+        summary: 'List every booking on the platform',
+        description: [
+          'Requires the Admin role. No request can grant this role: administrators are provisioned with `npm run create:admin`, which only runs in development or when `ADMIN_PROVISIONING_ENABLED=true`. (S19)',
+          '',
+          'Supports the attendee, organizer and event filters, a reference prefix search, a date range and pagination. Responses include attendee name and email. The `organizerId` filter is accepted, but the organizer id itself is not returned: responses never include `organizerId`, `chargeId`, `operation`, secrets, or the internal booking row id.',
+        ].join('\n'),
+        operationId: 'listPlatformBookings',
+        security: [{ BearerAuth: [] }],
+        parameters: [
+          statusQueryParam,
+          eventIdQueryParam,
+          organizerIdQueryParam,
+          attendeeIdQueryParam,
+          fromQueryParam,
+          toQueryParam,
+          referenceSearchParam,
+          ...paginationParams,
+        ],
+        responses: {
+          200: { description: 'One page of platform bookings.', ...json(ref('BookingList')) },
+          400: errors.validation,
+          401: errors.unauthenticated,
+          403: errors.forbidden,
         },
       },
     },
@@ -577,7 +785,7 @@ export const openApiDocument = {
               id: { type: 'string' },
               name: { type: 'string' },
               email: { type: 'string', format: 'email' },
-              role: { type: 'string', enum: ['attendee', 'organizer', 'staff'] },
+              role: { type: 'string', enum: ['attendee', 'organizer', 'staff', 'admin'] },
               createdAt: { type: 'string', format: 'date-time' },
             },
           },
@@ -791,6 +999,61 @@ export const openApiDocument = {
           expiresAt: { type: 'string', format: 'date-time' },
           acceptedAt: { type: 'string', format: 'date-time' },
           expiredAt: { type: 'string', format: 'date-time' },
+        },
+      },
+      BookingSummary: {
+        type: 'object',
+        description:
+          'One booking in a dashboard. Optional timestamps are omitted until they happen. The internal booking row id, `chargeId` and `operation` are never returned.',
+        required: [
+          'reference',
+          'status',
+          'quantity',
+          'amountCents',
+          'createdAt',
+          'eventId',
+          'eventTitle',
+          'eventStartsAt',
+          'tierId',
+          'tierName',
+        ],
+        properties: {
+          reference: { type: 'string' },
+          status: {
+            type: 'string',
+            enum: ['pending', 'paid', 'cancelled', 'refunded', 'checked_in'],
+          },
+          quantity: { type: 'integer', minimum: 1, maximum: 10 },
+          amountCents: { type: 'integer', minimum: 0 },
+          createdAt: { type: 'string', format: 'date-time' },
+          paidAt: { type: 'string', format: 'date-time' },
+          cancelledAt: { type: 'string', format: 'date-time' },
+          expiredAt: { type: 'string', format: 'date-time' },
+          checkedInAt: { type: 'string', format: 'date-time' },
+          eventId: { type: 'string' },
+          eventTitle: { type: 'string' },
+          eventStartsAt: { type: 'string', format: 'date-time' },
+          tierId: { type: 'string' },
+          tierName: { type: 'string' },
+          attendeeName: {
+            type: ['string', 'null'],
+            description: 'Organizer and Admin responses only. Null for placeholder users.',
+          },
+          attendeeEmail: {
+            type: ['string', 'null'],
+            format: 'email',
+            description: 'Organizer and Admin responses only. Null for placeholder users.',
+          },
+        },
+      },
+      BookingList: {
+        type: 'object',
+        required: ['bookings', 'page', 'pageSize', 'hasMore'],
+        properties: {
+          bookings: { type: 'array', items: ref('BookingSummary') },
+          page: { type: 'integer', minimum: 1 },
+          pageSize: { type: 'integer', minimum: 1, maximum: 100 },
+          hasMore: { type: 'boolean' },
         },
       },
     },
